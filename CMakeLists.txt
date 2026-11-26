@@ -1,0 +1,66 @@
+cmake_minimum_required(VERSION 3.13)
+
+# Pimoroni Presto (RP2350B + RM2/CYW43439). Board header copied from
+# github.com/pimoroni/presto (boards/presto/presto.h).
+set(PICO_BOARD pimoroni_presto)
+set(PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/boards)
+set(PICO_PLATFORM rp2350)
+
+include(pico_sdk_import.cmake)
+
+project(presto_flipper C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+
+if(NOT CMAKE_BUILD_TYPE)
+  # The display ISRs rely on SDK static inlines being inlined into RAM code.
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+pico_sdk_init()
+
+add_executable(presto_flipper
+  src/main.c
+  src/display.c
+  src/touch.c
+  src/gfx.c
+  src/font8x16.c
+  src/buzzer.c
+  src/rpc.c
+  src/flipper_ble.c
+  src/settings.c
+  src/ui.c
+)
+
+pico_generate_pio_header(presto_flipper ${CMAKE_CURRENT_LIST_DIR}/src/st7701_timing.pio)
+pico_generate_pio_header(presto_flipper ${CMAKE_CURRENT_LIST_DIR}/src/st7701_parallel.pio)
+pico_generate_pio_header(presto_flipper ${CMAKE_CURRENT_LIST_DIR}/src/st7701_palette.pio)
+
+# btstack_config.h lives in src/
+target_include_directories(presto_flipper PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
+
+target_compile_definitions(presto_flipper PRIVATE
+  PICO_STACK_SIZE=0x1000          # whole SCRATCH_Y for core0 (uECC, BTstack)
+  PICO_FLASH_BANK_TOTAL_SIZE=8192 # BTstack TLV: bonding keys + our settings
+  PICO_FLASH_ASSUME_CORE1_SAFE=1  # core 1 only runs RAM code (see display.c)
+)
+
+target_compile_options(presto_flipper PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+target_link_libraries(presto_flipper
+  pico_stdlib
+  pico_multicore
+  hardware_pio
+  hardware_dma
+  hardware_spi
+  hardware_i2c
+  hardware_pwm
+  pico_cyw43_arch_none      # threadsafe_background, no lwIP
+  pico_btstack_ble
+  pico_btstack_cyw43
+)
+
+# GPIO0/1 are not free on the Presto (GPIO1 = LCD D0): logs over USB only.
+pico_enable_stdio_usb(presto_flipper 1)
+pico_enable_stdio_uart(presto_flipper 0)
+
+pico_add_extra_outputs(presto_flipper)

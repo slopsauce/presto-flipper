@@ -1,0 +1,33 @@
+// Minimal hand-written protobuf codec for the Flipper Zero RPC
+// (flipperdevices/flipperzero-protobuf). Messages are PB_Main, each prefixed
+// by its length as a varint (nanopb PB_ENCODE_DELIMITED). No allocation.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+// PB_Gui.InputKey / InputType
+enum { RPC_KEY_UP, RPC_KEY_DOWN, RPC_KEY_RIGHT, RPC_KEY_LEFT, RPC_KEY_OK, RPC_KEY_BACK };
+enum { RPC_IN_PRESS, RPC_IN_RELEASE, RPC_IN_SHORT, RPC_IN_LONG, RPC_IN_REPEAT };
+// PB_Gui.ScreenOrientation
+enum { RPC_OR_HORIZONTAL, RPC_OR_HORIZONTAL_FLIP, RPC_OR_VERTICAL, RPC_OR_VERTICAL_FLIP };
+
+#define RPC_FRAME_BYTES 1024 // 128x64 1 bpp, u8g2 page layout
+#define RPC_MAX_ENCODED 32
+
+// Encoders: write a complete delimited message into out (>= RPC_MAX_ENCODED)
+// and return its length.
+size_t rpc_encode_start_screen_stream(uint8_t *out, uint32_t command_id);
+size_t rpc_encode_stop_screen_stream(uint8_t *out, uint32_t command_id);
+size_t rpc_encode_input(uint8_t *out, uint32_t command_id, int key, int type);
+size_t rpc_encode_audiovisual_alert(uint8_t *out, uint32_t command_id);
+size_t rpc_encode_ping(uint8_t *out, uint32_t command_id);
+
+typedef struct {
+    void (*on_frame)(const uint8_t *data, size_t len, int orientation);
+    void (*on_response)(uint32_t command_id, uint32_t status, uint32_t content_field);
+} rpc_callbacks_t;
+
+void rpc_parser_init(const rpc_callbacks_t *cb);
+void rpc_parser_reset(void);
+// Feed raw bytes from the BLE serial TX characteristic (any chunking).
+void rpc_parser_feed(const uint8_t *data, size_t len);

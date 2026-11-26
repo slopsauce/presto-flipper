@@ -1,0 +1,109 @@
+# presto-flipper
+
+Firmware C (pico-sdk + BTstack) pour le Pimoroni Presto : se connecte en BLE à un
+Flipper Zero, affiche son écran en ×3 et le pilote depuis l'écran tactile.
+Il fonctionne avec le firmware d'origine du Flipper : aucune app à installer.
+Il passe par le même canal que l'app mobile officielle.
+
+**État : compile, codec RPC testé sur hôte, mise en page vérifiée sur hôte.
+Jamais lancé sur la carte.**
+
+## Build
+
+```sh
+export PICO_SDK_PATH=~/pico-sdk          # testé avec pico-sdk 2.2.0
+git -C $PICO_SDK_PATH submodule update --init lib/btstack lib/cyw43-driver lib/tinyusb
+cmake -B build && cmake --build build -j
+# build/presto_flipper.uf2 -> Presto en mode BOOTSEL
+```
+
+Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 = D0 de l'écran.
+
+## Utilisation
+
+1. Sur le Flipper : Réglages > Bluetooth > ON, sans téléphone connecté.
+   Il n'accepte qu'une connexion.
+2. Le Presto liste les Flipper visibles. On en touche un.
+3. Le Flipper affiche un code à 6 chiffres. On le tape sur le Presto.
+   Les clés sont stockées en flash : les fois suivantes, la reconnexion est automatique.
+4. Écran distant : croix et OK, RETOUR, luminosité −/+, BIP, Clic, Déco.
+   - BIP fait biper, vibrer et clignoter le Flipper (`PlayAudiovisualAlert`).
+   - Clic active ou coupe le clic du buzzer du Presto à chaque appui.
+   - Déco. se déconnecte sans reconnexion automatique.
+
+Les appuis reproduisent le service input du Flipper (`applications/services/input/input.c`) :
+
+- `Press` dès le contact ;
+- `Long` après 300 ms, puis `Repeat` toutes les 150 ms ;
+- au relâchement, `Short` (seulement si l'appui n'est pas devenu long), puis `Release`.
+
+## Protocole (lu dans flipperzero-firmware et flipperzero-protobuf)
+
+| Élément | Valeur |
+|---|---|
+| Annonce | UUID 16 bits `0x3080 \| couleur`, nom `Flipper xxx` |
+| Service série | `8fe5b3d5-2e7f-4a98-2a48-7acc60fe0000` |
+| TX (Flipper → nous) | `19ed82ae-ed21-4c9d-4145-228e61fe0000`, **indications**, ≤ MTU−3 par paquet |
+| RX (nous → Flipper) | `…62fe0000`, write / write without response |
+| Contrôle de flux | `…63fe0000`, notify, uint32 **big-endian** = octets autorisés |
+| État RPC | `…64fe0000`, notify, ≠ 0 = session RPC ouverte |
+| Sécurité | lien authentifié obligatoire (MITM). Le Flipper est `DISPLAY_ONLY`, nous `KEYBOARD_ONLY`. SC optionnel, bonding |
+| MTU | jusqu'à 414 côté Flipper. BTstack est configuré à 517, donc on négocie 414 |
+| RPC | `PB_Main` préfixé par sa longueur en varint. La session s'ouvre côté Flipper à la fin de l'appairage ou du rechiffrement |
+
+- **Crédit d'envoi** : le Flipper ne renotifie son buffer (1024 octets) que lorsque notre crédit est **exactement** à 0.
+  Le flux RX est donc découpé, au besoin au milieu d'un message protobuf (`tx_pump`).
+- **Trame écran** (`gui_screen_frame`, champ 22) : 1024 octets au format pages u8g2.
+  Le pixel (x, y) vaut `buf[x + (y/8)*128] >> (y%8) & 1`.
+  L'orientation suit `canvas_set_orientation` : R0, R2 (flip), R3 (vertical), R1 (vertical flip).
+  Le sens exact des rotations verticales reste **à valider** sur un vrai Flipper.
+
+### Miroir du buzzer : impossible avec le firmware d'origine
+
+Le RPC n'expose rien sur le haut-parleur. Ni `flipper.proto` ni `rpc_*.c` n'ont de message sur le son,
+seulement `PlayAudiovisualAlert` dans l'autre sens.
+Le piezo du Presto (GPIO43) sert donc au retour local : clic, sons de connexion, déconnexion et erreur.
+Pour un vrai miroir, il faudrait modifier le firmware du Flipper.
+Par exemple, publier les appels à `furi_hal_speaker_start/stop` dans un message RPC ajouté.
+
+## Matériel (Presto)
+
+| Fonction | Broches |
+|---|---|
+| Écran ST7701 RGB | D0..D17 = GPIO1..18, HSYNC 19, VSYNC 20, DE 21, DOTCLK 22. Init en SPI 9 bits sur SPI1 (CLK 26, DAT 27, CS 28) |
+| Rétroéclairage | GPIO45 en PWM à 32 kHz (wrap 6200) sur CTRL de l'AP3031, même courbe que Pimoroni |
+| Tactile | FT6236 en I2C1 (SDA 30, SCL 31), adresse 0x48, INT sur GPIO32 |
+| Buzzer | GPIO43 en PWM |
+| CYW43 | broches de `boards/pimoroni_presto.h` (copié de pimoroni/presto, ajout de `PICO_RP2350A 0` et `PICO_CYW43_SUPPORTED`) |
+
+- Horloge à 200 MHz : c'est la valeur par défaut du header de carte Pimoroni, pas un overclock ajouté ici.
+
+### Choix d'affichage
+
+- **Palette 8 bits en 480×480**. Le framebuffer de 230 Ko tient en SRAM, sans PSRAM.
+  C'est le chemin P8 du driver Pimoroni porté en C (`display.c`).
+- Le rafraîchissement est d'environ 47 Hz (horloge PIO /8 imposée par le décodage palette).
+- **Le cœur 1 n'exécute que du code en RAM** après l'init : les deux ISR PIO et une boucle `wfe`.
+  Le désassemblage le confirme : aucun appel hors RAM.
+  D'où `PICO_FLASH_ASSUME_CORE1_SAFE=1`, et pas de multicore lockout.
+  La gestion du lockout de Pimoroni utilise des valeurs magiques que le pico-sdk 2.2 n'emploie plus.
+- BTstack et l'interface tournent dans le contexte async (`pico_cyw43_arch_none`), avec un timer de 10 ms.
+
+## Fichiers
+
+| Fichier | Rôle |
+|---|---|
+| `src/display.c` | scanout ST7701 (PIO1 + 4 DMA), palette, rétroéclairage |
+| `src/flipper_ble.c` | scan, connexion, SM (code), découverte GATT, crédit TX |
+| `src/rpc.c` | codec protobuf minimal, sans allocation, réassemblage du flux |
+| `src/ui.c` | écrans, boutons, rendu de la trame, timings des touches |
+| `src/touch.c`, `src/buzzer.c`, `src/settings.c` (TLV BTstack) | |
+| `tools/genfont.py` | police 8×16 générée depuis DejaVu Sans Mono Bold |
+
+## À vérifier en premier sur la carte
+
+1. L'écran s'allume. Le palette mode n'a pas été testé dans cette version C.
+2. Le scan voit le Flipper.
+3. L'appairage par code aboutit. En cas d'échec, l'erreur s'affiche en rouge sur l'écran de scan avec le code SM.
+4. Les trames arrivent. Le statut affiche le MTU négocié, qui doit valoir 414.
+5. Le sens des orientations verticales (une app qui tourne l'écran).

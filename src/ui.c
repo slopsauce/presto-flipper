@@ -1,0 +1,557 @@
+// Screens: scan list, connection progress, passkey entry, remote (mirror +
+// buttons). Everything here runs in the BTstack run loop context (a 10 ms
+// timer), so calling BTstack from here is safe.
+
+#include "ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "btstack.h"
+#include "buzzer.h"
+#include "display.h"
+#include "flipper_ble.h"
+#include "gfx.h"
+#include "rpc.h"
+#include "settings.h"
+#include "touch.h"
+
+// ------------------------------------------------------------------ palette
+enum {
+    C_BG, C_FG, C_DIM, C_PANEL, C_BTN, C_BTN_HI, C_ACCENT, C_LCD_OFF, C_LCD_ON, C_RED, C_GREEN, C_BEZEL,
+};
+static const uint32_t PALETTE[] = {
+    [C_BG] = 0x0d1014, [C_FG] = 0xeceff1, [C_DIM] = 0x7d8790, [C_PANEL] = 0x1b2128,
+    [C_BTN] = 0x262d36, [C_BTN_HI] = 0xff8200, [C_ACCENT] = 0xff8200, [C_LCD_OFF] = 0xfe8a2c,
+    [C_LCD_ON] = 0x000000, [C_RED] = 0xe5484d, [C_GREEN] = 0x46a758, [C_BEZEL] = 0x3a434e,
+};
+
+// ------------------------------------------------------------------ buttons
+typedef enum {
+    B_NONE = -1,
+    // Flipper keys: values = PB_Gui.InputKey
+    B_UP = RPC_KEY_UP, B_DOWN = RPC_KEY_DOWN, B_RIGHT = RPC_KEY_RIGHT, B_LEFT = RPC_KEY_LEFT,
+    B_OK = RPC_KEY_OK, B_BACK = RPC_KEY_BACK,
+    B_BRI_DN = 10, B_BRI_UP, B_ALERT, B_CLICK, B_DISC,
+    B_FORGET = 20, B_CANCEL,
+    B_DIGIT0 = 30, // .. B_DIGIT0 + 9
+    B_DEL = 40, B_ENTER,
+    B_DEV0 = 50, // .. B_DEV0 + FBLE_MAX_DEVICES - 1
+} btn_id_t;
+
+typedef struct {
+    int16_t x, y, w, h;
+    int16_t id;
+    const char *label;
+} button_t;
+
+#define LCD_X 48
+#define LCD_Y 34
+#define LCD_W 384
+#define LCD_H 192
+
+static const button_t remote_buttons[] = {
+    {88, 242, 72, 72, B_UP, NULL},     {12, 318, 72, 72, B_LEFT, NULL},
+    {88, 318, 72, 72, B_OK, NULL},     {164, 318, 72, 72, B_RIGHT, NULL},
+    {88, 394, 72, 72, B_DOWN, NULL},   {256, 318, 214, 72, B_BACK, "RETOUR"},
+    {256, 242, 66, 60, B_BRI_DN, "-"}, {330, 242, 66, 60, B_BRI_UP, "+"},
+    {404, 242, 66, 60, B_ALERT, "BIP"}, {256, 398, 104, 68, B_CLICK, NULL},
+    {366, 398, 104, 68, B_DISC, "Déco."},
+};
+#define N_REMOTE (int)(sizeof remote_buttons / sizeof remote_buttons[0])
+
+static const button_t keypad_buttons[] = {
+    {60, 160, 120, 70, B_DIGIT0 + 1, "1"}, {184, 160, 120, 70, B_DIGIT0 + 2, "2"}, {308, 160, 120, 70, B_DIGIT0 + 3, "3"},
+    {60, 236, 120, 70, B_DIGIT0 + 4, "4"}, {184, 236, 120, 70, B_DIGIT0 + 5, "5"}, {308, 236, 120, 70, B_DIGIT0 + 6, "6"},
+    {60, 312, 120, 70, B_DIGIT0 + 7, "7"}, {184, 312, 120, 70, B_DIGIT0 + 8, "8"}, {308, 312, 120, 70, B_DIGIT0 + 9, "9"},
+    {60, 388, 120, 70, B_DEL, "<-"},       {184, 388, 120, 70, B_DIGIT0 + 0, "0"}, {308, 388, 120, 70, B_ENTER, "OK"},
+    {372, 8, 100, 44, B_CANCEL, "Annuler"},
+};
+#define N_KEYPAD (int)(sizeof keypad_buttons / sizeof keypad_buttons[0])
+
+static const button_t busy_buttons[] = {{140, 380, 200, 64, B_CANCEL, "Annuler"}};
+static const button_t forget_button = {16, 410, 260, 56, B_FORGET, "Oublier l'appairage"};
+
+#define LIST_Y 96
+#define ROW_H 62
+#define LIST_ROWS 4 // rows 96..344; error line at 360, button at 410
+
+// ------------------------------------------------------------------- state
+typedef enum { SCR_SCAN, SCR_BUSY, SCR_PASSKEY, SCR_REMOTE } screen_t;
+
+static screen_t screen = SCR_SCAN;
+static bool dirty_full = true, dirty_list, dirty_status;
+static char busy_text[48], busy_detail[48], last_error[48];
+
+static char digits[7];
+static int ndigits;
+
+static int16_t pressed = B_NONE;
+static uint32_t press_t0, next_repeat;
+static bool long_sent;
+static bool touch_was_down;
+
+static uint8_t frame[RPC_FRAME_BYTES];
+static int frame_orientation, drawn_orientation = -1;
+static volatile bool frame_pending;
+static bool stream_started;
+static uint32_t command_id = 1, stream_cmd_id;
+
+static btstack_timer_source_t tick_timer;
+static uint32_t last_slow_tick;
+
+static const note_t SND_CONNECTED[] = {{1319, 60}, {1760, 90}, {0, 0}};
+static const note_t SND_DISCONNECTED[] = {{880, 80}, {659, 120}, {0, 0}};
+static const note_t SND_PASSKEY[] = {{1047, 50}, {0, 40}, {1047, 50}, {0, 0}};
+static const note_t SND_ERROR[] = {{220, 220}, {0, 0}};
+static const note_t SND_CLICK[] = {{3000, 4}, {0, 0}};
+
+static uint32_t now_ms(void) { return btstack_run_loop_get_time_ms(); }
+
+// ------------------------------------------------------------------ drawing
+
+static void draw_triangle(int cx, int cy, int size, int dir, uint8_t c) {
+    // dir: 0 up, 1 down, 2 right, 3 left (InputKey order). Filled isoceles.
+    for (int i = 0; i < size; i++) {
+        int half = i; // width grows 2 px per row
+        switch (dir) {
+        case RPC_KEY_UP: gfx_fill(cx - half, cy - size / 2 + i, 2 * half + 1, 1, c); break;
+        case RPC_KEY_DOWN: gfx_fill(cx - half, cy + size / 2 - i, 2 * half + 1, 1, c); break;
+        case RPC_KEY_LEFT: gfx_fill(cx - size / 2 + i, cy - half, 1, 2 * half + 1, c); break;
+        case RPC_KEY_RIGHT: gfx_fill(cx + size / 2 - i, cy - half, 1, 2 * half + 1, c); break;
+        }
+    }
+}
+
+static void draw_button(const button_t *b, bool down) {
+    uint8_t bg = down ? C_BTN_HI : C_BTN;
+    uint8_t fg = down ? C_BG : C_FG;
+    gfx_fill(b->x, b->y, b->w, b->h, bg);
+    gfx_frame(b->x, b->y, b->w, b->h, 2, down ? C_BTN_HI : C_BEZEL);
+    int cx = b->x + b->w / 2, cy = b->y + b->h / 2;
+    char tmp[16];
+    const char *label = b->label;
+    if (b->id == B_CLICK) {
+        snprintf(tmp, sizeof tmp, settings.key_clicks ? "Clic:oui" : "Clic:non");
+        label = tmp;
+    }
+    if (b->id <= B_LEFT && b->id >= B_UP) {
+        draw_triangle(cx, cy, 22, b->id, fg);
+    } else if (b->id == B_OK) {
+        gfx_fill(cx - 14, cy - 14, 28, 28, fg);
+        gfx_fill(cx - 10, cy - 10, 20, 20, bg);
+    } else if (label) {
+        int scale = (gfx_text_width(label, 2) <= b->w - 8) ? 2 : 1;
+        gfx_text_centered(b->x, cy - 8 * scale, b->w, label, scale, fg, -1);
+    }
+}
+
+static void draw_status_bar(void) {
+    gfx_fill(0, 0, DISP_W, 28, C_PANEL);
+    char s[48];
+    snprintf(s, sizeof s, "%s", fble_connected_name());
+    gfx_fill(10, 9, 10, 10, C_GREEN);
+    gfx_text(28, 6, s, 1, C_FG, -1);
+    snprintf(s, sizeof s, "Lum. %d/10  MTU %u", settings.brightness, fble_mtu());
+    gfx_text(DISP_W - 10 - gfx_text_width(s, 1), 6, s, 1, C_DIM, -1);
+}
+
+// Logical Flipper pixel (lx, ly) -> bit in the u8g2 page buffer, following
+// canvas_set_orientation(): R0 / R2 (horizontal flip) / R3 (vertical) /
+// R1 (vertical flip).
+static inline int flipper_pixel(const uint8_t *buf, int lx, int ly, int orientation) {
+    int px, py;
+    switch (orientation) {
+    case RPC_OR_HORIZONTAL_FLIP: px = 127 - lx; py = 63 - ly; break;
+    case RPC_OR_VERTICAL: px = ly; py = 63 - lx; break;
+    case RPC_OR_VERTICAL_FLIP: px = 127 - ly; py = lx; break;
+    default: px = lx; py = ly; break;
+    }
+    return (buf[px + (py >> 3) * 128] >> (py & 7)) & 1;
+}
+
+static void draw_lcd(void) {
+    bool vertical = frame_orientation == RPC_OR_VERTICAL || frame_orientation == RPC_OR_VERTICAL_FLIP;
+    int lw = vertical ? 64 : 128, lh = vertical ? 128 : 64;
+    int tw = vertical ? 96 : LCD_W, th = LCD_H; // x3, or x1.5 when vertical
+    int ox = LCD_X + (LCD_W - tw) / 2, oy = LCD_Y;
+    if (frame_orientation != drawn_orientation) {
+        gfx_fill(LCD_X, LCD_Y, LCD_W, LCD_H, vertical ? C_BEZEL : C_LCD_OFF);
+        drawn_orientation = frame_orientation;
+    }
+    static uint8_t xmap[LCD_W];
+    for (int tx = 0; tx < tw; tx++) xmap[tx] = (uint8_t)(tx * lw / tw);
+    uint8_t *fb = display_fb();
+    for (int ty = 0; ty < th; ty++) {
+        int ly = ty * lh / th;
+        uint8_t *row = fb + (oy + ty) * DISP_W + ox;
+        for (int tx = 0; tx < tw; tx++) {
+            row[tx] = flipper_pixel(frame, xmap[tx], ly, frame_orientation) ? C_LCD_ON : C_LCD_OFF;
+        }
+    }
+}
+
+static void draw_remote(void) {
+    gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
+    draw_status_bar();
+    gfx_fill(LCD_X - 8, LCD_Y - 6, LCD_W + 16, LCD_H + 12, C_BEZEL);
+    gfx_fill(LCD_X, LCD_Y, LCD_W, LCD_H, C_LCD_OFF);
+    drawn_orientation = RPC_OR_HORIZONTAL;
+    if (!stream_started) gfx_text_centered(LCD_X, LCD_Y + LCD_H / 2 - 8, LCD_W, "en attente de l'écran...", 1, C_LCD_ON, -1);
+    for (int i = 0; i < N_REMOTE; i++) draw_button(&remote_buttons[i], remote_buttons[i].id == pressed);
+}
+
+static void draw_list(void) {
+    int n;
+    const fble_device_t *d = fble_devices(&n);
+    gfx_fill(0, LIST_Y, DISP_W, LIST_ROWS * ROW_H, C_BG);
+    if (n == 0) {
+        gfx_text_centered(0, LIST_Y + 20, DISP_W, "Aucun Flipper visible.", 1, C_DIM, -1);
+        gfx_text_centered(0, LIST_Y + 44, DISP_W, "Sur le Flipper : Bluetooth activé,", 1, C_DIM, -1);
+        gfx_text_centered(0, LIST_Y + 62, DISP_W, "et pas connecté à un téléphone.", 1, C_DIM, -1);
+    }
+    for (int i = 0; i < n && i < LIST_ROWS; i++) {
+        int y = LIST_Y + i * ROW_H;
+        bool down = pressed == B_DEV0 + i;
+        gfx_fill(16, y, DISP_W - 32, ROW_H - 6, down ? C_BTN_HI : C_PANEL);
+        gfx_text(28, y + 6, d[i].name, 2, down ? C_BG : C_FG, -1);
+        char s[32];
+        snprintf(s, sizeof s, "%d dBm", d[i].rssi);
+        gfx_text(DISP_W - 28 - gfx_text_width(s, 1), y + 8, s, 1, down ? C_BG : C_DIM, -1);
+        if (d[i].bonded) gfx_text(DISP_W - 28 - gfx_text_width("appairé", 1), y + 30, "appairé", 1, down ? C_BG : C_ACCENT, -1);
+    }
+}
+
+static void draw_scan(void) {
+    gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
+    gfx_text_centered(0, 18, DISP_W, "Presto <> Flipper", 2, C_ACCENT, -1);
+    gfx_text_centered(0, 60, DISP_W, "Touchez un Flipper pour vous connecter", 1, C_DIM, -1);
+    draw_list();
+    if (last_error[0]) gfx_text_centered(0, 364, DISP_W, last_error, 1, C_RED, -1);
+    if (fble_has_bond()) draw_button(&forget_button, pressed == B_FORGET);
+}
+
+static void draw_busy(void) {
+    gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
+    gfx_text_centered(0, 150, DISP_W, busy_text, 2, C_FG, -1);
+    gfx_text_centered(0, 200, DISP_W, fble_connected_name(), 2, C_ACCENT, -1);
+    if (busy_detail[0]) gfx_text_centered(0, 250, DISP_W, busy_detail, 1, C_DIM, -1);
+    draw_button(&busy_buttons[0], pressed == B_CANCEL);
+}
+
+static void draw_digits(void) {
+    gfx_fill(0, 64, DISP_W, 84, C_BG);
+    for (int i = 0; i < 6; i++) {
+        int x = 60 + i * 62;
+        gfx_fill(x, 72, 54, 72, C_PANEL);
+        gfx_frame(x, 72, 54, 72, 2, i == ndigits ? C_ACCENT : C_BEZEL);
+        if (i < ndigits) {
+            char s[2] = {digits[i], 0};
+            gfx_text_centered(x, 76, 54, s, 4, C_FG, -1);
+        }
+    }
+}
+
+static void draw_passkey(void) {
+    gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
+    gfx_text(16, 14, "Code du Flipper", 2, C_FG, -1);
+    draw_digits();
+    for (int i = 0; i < N_KEYPAD; i++) draw_button(&keypad_buttons[i], keypad_buttons[i].id == pressed);
+}
+
+static void redraw(void) {
+    switch (screen) {
+    case SCR_SCAN: draw_scan(); break;
+    case SCR_BUSY: draw_busy(); break;
+    case SCR_PASSKEY: draw_passkey(); break;
+    case SCR_REMOTE: draw_remote(); break;
+    }
+    dirty_full = dirty_list = dirty_status = false;
+}
+
+// ------------------------------------------------------------------- input
+
+static const button_t *buttons_for_screen(int *n) {
+    switch (screen) {
+    case SCR_REMOTE: *n = N_REMOTE; return remote_buttons;
+    case SCR_PASSKEY: *n = N_KEYPAD; return keypad_buttons;
+    case SCR_BUSY: *n = 1; return busy_buttons;
+    default: *n = 0; return NULL;
+    }
+}
+
+static int16_t hit_test(int x, int y) {
+    int n;
+    const button_t *b = buttons_for_screen(&n);
+    for (int i = 0; i < n; i++) {
+        if (x >= b[i].x && x < b[i].x + b[i].w && y >= b[i].y && y < b[i].y + b[i].h) return b[i].id;
+    }
+    if (screen == SCR_SCAN) {
+        int count;
+        fble_devices(&count);
+        for (int i = 0; i < count && i < LIST_ROWS; i++) {
+            int ry = LIST_Y + i * ROW_H;
+            if (y >= ry && y < ry + ROW_H - 6 && x >= 16 && x < DISP_W - 16) return B_DEV0 + i;
+        }
+        const button_t *f = &forget_button;
+        if (fble_has_bond() && x >= f->x && x < f->x + f->w && y >= f->y && y < f->y + f->h) return B_FORGET;
+    }
+    return B_NONE;
+}
+
+static void redraw_button(int16_t id, bool down) {
+    if (screen == SCR_SCAN) {
+        if (id == B_FORGET) draw_button(&forget_button, down);
+        else dirty_list = true;
+        return;
+    }
+    int n;
+    const button_t *b = buttons_for_screen(&n);
+    for (int i = 0; i < n; i++)
+        if (b[i].id == id) draw_button(&b[i], down);
+}
+
+static void send_rpc(const uint8_t *buf, size_t len) {
+    if (!fble_send(buf, len)) printf("tx queue full, dropped %u bytes\n", (unsigned)len);
+}
+
+static void send_key(int key, int type) {
+    uint8_t buf[RPC_MAX_ENCODED];
+    send_rpc(buf, rpc_encode_input(buf, command_id++, key, type));
+}
+
+static void apply_brightness(void) {
+    display_set_backlight((uint8_t)(settings.brightness * 255 / 10));
+}
+
+static void on_press(int16_t id) {
+    if (settings.key_clicks) buzzer_play(SND_CLICK);
+    if (id >= B_UP && id <= B_BACK) {
+        send_key(id, RPC_IN_PRESS);
+        press_t0 = now_ms();
+        long_sent = false;
+    }
+}
+
+static void on_release(int16_t id) {
+    if (id >= B_UP && id <= B_BACK) {
+        if (!long_sent) send_key(id, RPC_IN_SHORT);
+        send_key(id, RPC_IN_RELEASE);
+        return;
+    }
+    switch (id) {
+    case B_BRI_DN:
+    case B_BRI_UP:
+        settings.brightness += id == B_BRI_UP ? 1 : -1;
+        if (settings.brightness < 1) settings.brightness = 1;
+        if (settings.brightness > 10) settings.brightness = 10;
+        apply_brightness();
+        settings_changed();
+        dirty_status = true;
+        break;
+    case B_ALERT: { // makes the Flipper beep, vibrate and blink
+        uint8_t buf[RPC_MAX_ENCODED];
+        send_rpc(buf, rpc_encode_audiovisual_alert(buf, command_id++));
+        break;
+    }
+    case B_CLICK:
+        settings.key_clicks = !settings.key_clicks;
+        settings_changed();
+        break;
+    case B_DISC:
+        fble_disconnect(false);
+        break;
+    case B_FORGET:
+        fble_forget_all();
+        dirty_full = true;
+        break;
+    case B_CANCEL:
+        fble_disconnect(false);
+        break;
+    case B_DEL:
+        if (ndigits) digits[--ndigits] = 0;
+        draw_digits();
+        break;
+    case B_ENTER:
+        if (ndigits == 6) {
+            uint32_t pin = 0;
+            for (int i = 0; i < 6; i++) pin = pin * 10 + (uint32_t)(digits[i] - '0');
+            fble_passkey(pin);
+        } else {
+            buzzer_play(SND_ERROR);
+        }
+        break;
+    default:
+        if (id >= B_DIGIT0 && id <= B_DIGIT0 + 9 && ndigits < 6) {
+            digits[ndigits++] = (char)('0' + id - B_DIGIT0);
+            digits[ndigits] = 0;
+            draw_digits();
+        } else if (id >= B_DEV0 && id < B_DEV0 + FBLE_MAX_DEVICES) {
+            last_error[0] = 0;
+            fble_connect(id - B_DEV0);
+        }
+        break;
+    }
+}
+
+static void handle_touch(uint32_t now) {
+    touch_point_t t;
+    touch_poll(&t);
+    if (t.down && !touch_was_down) {
+        pressed = hit_test(t.x, t.y);
+        if (pressed != B_NONE) {
+            redraw_button(pressed, true);
+            on_press(pressed);
+        }
+    } else if (!t.down && touch_was_down && pressed != B_NONE) {
+        int16_t id = pressed;
+        pressed = B_NONE;
+        redraw_button(id, false);
+        on_release(id); // may switch screen
+    }
+    touch_was_down = t.down;
+
+    // Flipper timing: Long after 300 ms, then Repeat every 150 ms.
+    if (pressed >= B_UP && pressed <= B_BACK && screen == SCR_REMOTE) {
+        if (!long_sent && now - press_t0 >= 300) {
+            send_key(pressed, RPC_IN_LONG);
+            long_sent = true;
+            next_repeat = now + 150;
+        } else if (long_sent && (int32_t)(now - next_repeat) >= 0) {
+            send_key(pressed, RPC_IN_REPEAT);
+            next_repeat += 150;
+        }
+    }
+}
+
+// ---------------------------------------------------------- BLE / RPC hooks
+
+static void set_screen(screen_t s) {
+    pressed = B_NONE; // a key held when the link drops needs no release
+
+    screen = s;
+    dirty_full = true;
+}
+
+static void on_state(fble_state_t st, const char *detail) {
+    bool error = detail && detail[0] == '!';
+    if (error) {
+        snprintf(last_error, sizeof last_error, "%s", detail + 1);
+        buzzer_play(SND_ERROR);
+    }
+    static fble_state_t prev = FBLE_OFF;
+    switch (st) {
+    case FBLE_SCANNING:
+        if (prev == FBLE_READY) buzzer_play(SND_DISCONNECTED);
+        stream_started = false;
+        set_screen(SCR_SCAN);
+        break;
+    case FBLE_CONNECTING:
+    case FBLE_SECURING:
+    case FBLE_DISCOVERING:
+    case FBLE_WAIT_RPC:
+        snprintf(busy_text, sizeof busy_text, "%s",
+                 st == FBLE_CONNECTING ? "Connexion..." : st == FBLE_SECURING ? "Sécurisation..."
+                 : st == FBLE_DISCOVERING ? "Découverte..." : "Attente du RPC...");
+        snprintf(busy_detail, sizeof busy_detail, "%s", detail && !error ? detail : "");
+        if (screen != SCR_BUSY) set_screen(SCR_BUSY);
+        else dirty_full = true;
+        break;
+    case FBLE_PASSKEY:
+        ndigits = 0;
+        digits[0] = 0;
+        buzzer_play(SND_PASSKEY);
+        set_screen(SCR_PASSKEY);
+        break;
+    case FBLE_READY: {
+        last_error[0] = 0;
+        buzzer_play(SND_CONNECTED);
+        stream_started = false;
+        set_screen(SCR_REMOTE);
+        uint8_t buf[RPC_MAX_ENCODED];
+        stream_cmd_id = command_id++;
+        send_rpc(buf, rpc_encode_start_screen_stream(buf, stream_cmd_id));
+        break;
+    }
+    default:
+        break;
+    }
+    if (st != FBLE_READY) rpc_parser_reset();
+    prev = st;
+}
+
+static void on_devices(void) {
+    if (screen == SCR_SCAN) dirty_list = true;
+}
+
+static void on_frame(const uint8_t *data, size_t len, int orientation) {
+    if (len != RPC_FRAME_BYTES) return;
+    memcpy(frame, data, len);
+    frame_orientation = orientation;
+    frame_pending = true;
+    stream_started = true;
+}
+
+static void on_response(uint32_t id, uint32_t status, uint32_t content) {
+    if (status != 0) {
+        printf("rpc: command %lu -> status %lu\n", (unsigned long)id, (unsigned long)status);
+        if (id == stream_cmd_id) {
+            snprintf(last_error, sizeof last_error, "flux écran refusé (statut %lu)", (unsigned long)status);
+        }
+    }
+}
+
+static const fble_callbacks_t fble_cbs = {
+    .on_state = on_state,
+    .on_devices = on_devices,
+    .on_rx = rpc_parser_feed,
+};
+static const rpc_callbacks_t rpc_cbs = {
+    .on_frame = on_frame,
+    .on_response = on_response,
+};
+
+// --------------------------------------------------------------------- tick
+
+static void tick(btstack_timer_source_t *ts) {
+    uint32_t now = now_ms();
+    handle_touch(now);
+
+    if (now - last_slow_tick >= 100) {
+        last_slow_tick = now;
+        fble_tick(now);
+    }
+
+    if (dirty_full) redraw();
+    if (screen == SCR_SCAN && dirty_list) {
+        draw_list();
+        dirty_list = false;
+    }
+    if (screen == SCR_REMOTE) {
+        if (dirty_status) {
+            draw_status_bar();
+            dirty_status = false;
+        }
+        if (frame_pending) {
+            frame_pending = false;
+            draw_lcd();
+        }
+    }
+
+    btstack_run_loop_set_timer(ts, 10);
+    btstack_run_loop_add_timer(ts);
+}
+
+void ui_init(void) {
+    for (unsigned i = 0; i < sizeof PALETTE / sizeof PALETTE[0]; i++) display_set_palette((uint8_t)i, PALETTE[i]);
+    buzzer_volume(settings.volume);
+    redraw();
+    apply_brightness();
+    rpc_parser_init(&rpc_cbs);
+
+    btstack_run_loop_set_timer_handler(&tick_timer, tick);
+    btstack_run_loop_set_timer(&tick_timer, 10);
+    btstack_run_loop_add_timer(&tick_timer);
+}
+
+const fble_callbacks_t *ui_ble_callbacks(void) { return &fble_cbs; }
