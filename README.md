@@ -31,6 +31,7 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
    - Clic active ou coupe le clic du buzzer du Presto à chaque appui.
    - Déco. se déconnecte sans reconnexion automatique.
 5. **Capture d'écran** : toucher l'image du Flipper enregistre un PNG sur la microSD du Presto.
+6. **Vidéo** : un appui long (0,6 s) sur l'image démarre un enregistrement GIF, un toucher l'arrête.
 
 ## Captures d'écran
 
@@ -47,6 +48,25 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
   - Elle est perdue au redémarrage, jusqu'à la connexion suivante.
 - **Carte SD** : FAT16, FAT32 ou exFAT (FatFs R0.16), en SPI à 12,5 MHz.
   - Elle peut être insérée ou retirée à chaud : le système de fichiers est remonté si une écriture échoue.
+## Vidéos (GIF animé)
+
+- **Commandes** : appui long sur l'image pour démarrer, toucher pour arrêter.
+- **Pendant l'enregistrement** : cadre rouge autour de l'écran, `REC 0:12 / 2:00  64 Ko` dans la barre d'état, sons de début et de fin.
+- **Fichier** : `/FlipperScreens/AAAA-MM-JJ/HH-MM-SS.gif`, à côté des captures. Lu en boucle, 512×256 (×4), ou 256×512 en portrait.
+- **Arrêt automatique** dans quatre cas :
+  - 2 min (`GIFREC_MAX_MS`) ;
+  - 16 Mo (`GIFREC_MAX_BYTES`) ;
+  - rotation paysage/portrait (le canevas d'un GIF est fixe) ;
+  - perte du lien BLE. Le fichier est alors fermé proprement.
+- **Contenu des images** : chaque trame reçue du Flipper devient une image du GIF.
+  - elle reste affichée jusqu'à la suivante ; les délais sont calculés sur le temps total pour ne pas dériver (granularité 10 ms, minimum 20 ms) ;
+  - seul le rectangle qui a changé est encodé ;
+  - les trames identiques sont ignorées.
+- **Taille** : environ 5 Ko/s sur une animation typique (test : 14,5 s, 201 images, 76 Ko), donc 2 min ≈ 0,6 Mo.
+  - un `f_sync` toutes les 5 s limite les pertes en cas de coupure ; il manque alors seulement la fin du fichier.
+- **Format** : GIF plutôt qu'APNG (il faudrait un vrai deflate), WebP (encodeur trop lourd) ou SVG (un rectangle par pixel).
+  - l'encodeur (`gif1.c`) fait du LZW sur une table d'enfants directe (2 symboles, pas de hachage, 16 Ko de RAM).
+
 - **Bouton BOOT** : il n'est pas utilisé comme déclencheur. Il sert aussi de bouton utilisateur sur GPIO46, mais il tire la CS de la flash et peut perturber l'exécution en XIP.
 
 Les appuis reproduisent le service input du Flipper (`applications/services/input/input.c`) :
@@ -121,6 +141,7 @@ Par exemple, publier les appels à `furi_hal_speaker_start/stop` dans un message
 | `src/rpc.c` | codec protobuf minimal, sans allocation, réassemblage du flux |
 | `src/ui.c` | écrans, boutons, rendu de la trame, timings des touches |
 | `src/screenshot.c`, `src/png1.c` | PNG 1 bit sans allocation, arborescence datée |
+| `src/gifrec.c`, `src/gif1.c` | enregistrement GIF (rectangles modifiés, délais réels, limites) |
 | `src/sd_spi.c` | disk I/O FatFs pour la microSD en SPI |
 | `src/clock.c` | horloge réglée depuis le Flipper |
 | `third_party/fatfs` | FatFs R0.16 p2 (licence ChaN, de type BSD) |

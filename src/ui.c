@@ -15,6 +15,7 @@
 #include "flipper_frame.h"
 #include "gfx.h"
 #include "rpc.h"
+#include "gifrec.h"
 #include "screenshot.h"
 #include "settings.h"
 #include "touch.h"
@@ -103,6 +104,8 @@ static uint32_t command_id = 1, stream_cmd_id;
 static char status_msg[48];
 static bool status_msg_error;
 static uint32_t status_msg_until, flash_until;
+static bool shot_long; // long press on the image = start recording
+static uint32_t last_rec_second = UINT32_MAX;
 static int last_minute = -1;
 
 static btstack_timer_source_t tick_timer;
@@ -113,6 +116,8 @@ static const note_t SND_DISCONNECTED[] = {{880, 80}, {659, 120}, {0, 0}};
 static const note_t SND_PASSKEY[] = {{1047, 50}, {0, 40}, {1047, 50}, {0, 0}};
 static const note_t SND_ERROR[] = {{220, 220}, {0, 0}};
 static const note_t SND_CLICK[] = {{3000, 4}, {0, 0}};
+static const note_t SND_REC_START[] = {{880, 60}, {0, 30}, {1320, 90}, {0, 0}};
+static const note_t SND_REC_STOP[] = {{1320, 60}, {0, 30}, {880, 90}, {0, 0}};
 static const note_t SND_SHUTTER[] = {{2400, 12}, {0, 25}, {1400, 30}, {0, 0}};
 
 static uint32_t now_ms(void) { return btstack_run_loop_get_time_ms(); }
@@ -162,7 +167,13 @@ static void draw_status_bar(void) {
     gfx_fill(10, 9, 10, 10, C_GREEN);
     gfx_text(28, 6, s, 1, C_FG, -1);
     uint8_t color = C_DIM;
-    if (status_msg[0] && (int32_t)(now_ms() - status_msg_until) < 0) {
+    if (gifrec_active()) {
+        uint32_t el = gifrec_elapsed_ms(now_ms()) / 1000, max = GIFREC_MAX_MS / 1000;
+        snprintf(s, sizeof s, "REC %lu:%02lu / %lu:%02lu  %lu Ko", (unsigned long)(el / 60), (unsigned long)(el % 60),
+                 (unsigned long)(max / 60), (unsigned long)(max % 60), (unsigned long)(gifrec_bytes() / 1024));
+        color = C_RED;
+        gfx_fill(DISP_W - 10 - gfx_text_width(s, 1) - 16, 9, 10, 10, C_RED);
+    } else if (status_msg[0] && (int32_t)(now_ms() - status_msg_until) < 0) {
         snprintf(s, sizeof s, "%s", status_msg);
         color = status_msg_error ? C_RED : C_ACCENT;
     } else {
@@ -195,11 +206,16 @@ static void draw_lcd(void) {
     }
 }
 
+static void draw_rec_frame(void) {
+    gfx_frame(LCD_X - 8, LCD_Y - 6, LCD_W + 16, LCD_H + 12, 4, gifrec_active() ? C_RED : C_BEZEL);
+}
+
 static void draw_remote(void) {
     gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
     draw_status_bar();
     gfx_fill(LCD_X - 8, LCD_Y - 6, LCD_W + 16, LCD_H + 12, C_BEZEL);
     gfx_fill(LCD_X, LCD_Y, LCD_W, LCD_H, C_LCD_OFF);
+    draw_rec_frame();
     drawn_orientation = RPC_OR_HORIZONTAL;
     if (!stream_started) gfx_text_centered(LCD_X, LCD_Y + LCD_H / 2 - 8, LCD_W, "en attente de l'écran...", 1, C_LCD_ON, -1);
     for (int i = 0; i < N_REMOTE; i++) draw_button(&remote_buttons[i], remote_buttons[i].id == pressed);
@@ -353,8 +369,42 @@ static void take_screenshot(void) {
     }
 }
 
+static void rec_start(void) {
+    if (!stream_started || gifrec_active()) return;
+    char msg[48];
+    bool ok = gifrec_start(frame, frame_orientation, now_ms(), msg, sizeof msg);
+    printf("gif: %s\n", msg);
+    if (ok) {
+        buzzer_play(SND_REC_START);
+        status_msg[0] = 0;
+        dirty_status = true;
+    } else {
+        show_status(msg, true);
+        buzzer_play(SND_ERROR);
+    }
+    draw_rec_frame();
+}
+
+// Called when a recording ended, by the user or by itself (msg = result).
+static void rec_ended(bool ok, const char *msg) {
+    printf("gif: %s\n", msg);
+    show_status(msg, !ok);
+    buzzer_play(ok ? SND_REC_STOP : SND_ERROR);
+    if (screen == SCR_REMOTE) draw_rec_frame();
+}
+
+static void rec_stop(void) {
+    char msg[48];
+    bool ok = gifrec_stop(now_ms(), msg, sizeof msg);
+    rec_ended(ok, msg);
+}
+
 static void on_press(int16_t id) {
-    if (settings.key_clicks) buzzer_play(SND_CLICK);
+    if (settings.key_clicks && id != B_SHOT) buzzer_play(SND_CLICK);
+    if (id == B_SHOT) {
+        press_t0 = now_ms();
+        shot_long = false;
+    }
     if (id >= B_UP && id <= B_BACK) {
         send_key(id, RPC_IN_PRESS);
         press_t0 = now_ms();
@@ -397,8 +447,10 @@ static void on_release(int16_t id) {
     case B_CANCEL:
         fble_disconnect(false);
         break;
-    case B_SHOT:
-        take_screenshot();
+    case B_SHOT: // tap: photo, or stop the recording; long press handled in handle_touch
+        if (shot_long) break;
+        if (gifrec_active()) rec_stop();
+        else take_screenshot();
         break;
     case B_DEL:
         if (ndigits) digits[--ndigits] = 0;
@@ -442,6 +494,11 @@ static void handle_touch(uint32_t now) {
         on_release(id); // may switch screen
     }
     touch_was_down = t.down;
+
+    if (pressed == B_SHOT && !shot_long && !gifrec_active() && now - press_t0 >= 600) {
+        shot_long = true;
+        rec_start();
+    }
 
     // Flipper timing: Long after 300 ms, then Repeat every 150 ms.
     if (pressed >= B_UP && pressed <= B_BACK && screen == SCR_REMOTE) {
@@ -510,7 +567,15 @@ static void on_state(fble_state_t st, const char *detail) {
     default:
         break;
     }
-    if (st != FBLE_READY) rpc_parser_reset();
+    if (st != FBLE_READY) {
+        rpc_parser_reset();
+        if (gifrec_active()) {
+            char msg[48];
+            bool ok = gifrec_stop(now_ms(), msg, sizeof msg);
+            printf("gif (link lost): %s\n", msg);
+            if (!ok) buzzer_play(SND_ERROR);
+        }
+    }
     prev = st;
 }
 
@@ -587,6 +652,17 @@ static void tick(btstack_timer_source_t *ts) {
             flash_until = 0;
             drawn_orientation = -1; // repaint the whole LCD area
             frame_pending = true;
+        }
+        if (gifrec_active()) {
+            char msg[48];
+            bool still = frame_pending ? gifrec_frame(frame, frame_orientation, now, msg, sizeof msg)
+                                       : gifrec_tick(now, msg, sizeof msg);
+            if (!still) rec_ended(!strstr(msg, "erreur"), msg);
+            uint32_t sec = gifrec_elapsed_ms(now) / 1000;
+            if (sec != last_rec_second) {
+                last_rec_second = sec;
+                dirty_status = true;
+            }
         }
         if (frame_pending && !flash_until) {
             frame_pending = false;

@@ -32,6 +32,8 @@ add_executable(presto_flipper
   src/ui.c
   src/clock.c
   src/png1.c
+  src/gif1.c
+  src/gifrec.c
   src/screenshot.c
   src/sd_spi.c
   third_party/fatfs/ff.c
