@@ -30,6 +30,12 @@ add_executable(presto_flipper
   src/flipper_ble.c
   src/settings.c
   src/ui.c
+  src/clock.c
+  src/png1.c
+  src/screenshot.c
+  src/sd_spi.c
+  third_party/fatfs/ff.c
+  third_party/fatfs/ffunicode.c
 )
 
 pico_generate_pio_header(presto_flipper ${CMAKE_CURRENT_LIST_DIR}/src/st7701_timing.pio)
@@ -37,7 +43,7 @@ pico_generate_pio_header(presto_flipper ${CMAKE_CURRENT_LIST_DIR}/src/st7701_par
 pico_generate_pio_header(presto_flipper ${CMAKE_CURRENT_LIST_DIR}/src/st7701_palette.pio)
 
 # btstack_config.h lives in src/
-target_include_directories(presto_flipper PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
+target_include_directories(presto_flipper PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src ${CMAKE_CURRENT_LIST_DIR}/third_party/fatfs)
 
 target_compile_definitions(presto_flipper PRIVATE
   PICO_STACK_SIZE=0x1000          # whole SCRATCH_Y for core0 (uECC, BTstack)
@@ -46,6 +52,7 @@ target_compile_definitions(presto_flipper PRIVATE
 )
 
 target_compile_options(presto_flipper PRIVATE -Wall -Wextra -Wno-unused-parameter)
+set_source_files_properties(third_party/fatfs/ff.c third_party/fatfs/ffunicode.c PROPERTIES COMPILE_OPTIONS "-w")
 
 target_link_libraries(presto_flipper
   pico_stdlib

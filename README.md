@@ -30,6 +30,24 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
    - BIP fait biper, vibrer et clignoter le Flipper (`PlayAudiovisualAlert`).
    - Clic active ou coupe le clic du buzzer du Presto à chaque appui.
    - Déco. se déconnecte sans reconnexion automatique.
+5. **Capture d'écran** : toucher l'image du Flipper enregistre un PNG sur la microSD du Presto.
+
+## Captures d'écran
+
+| Situation | Fichier |
+|---|---|
+| Horloge réglée | `/FlipperScreens/AAAA-MM-JJ/HH-MM-SS.png` (suffixe `-2`, `-3`… si plusieurs par seconde) |
+| Horloge jamais réglée | `/FlipperScreens/sans-date/capture-NNNN.png` |
+
+- **Image** : 512×256 (×4, plus net qu'un agrandissement par la visionneuse), ou 256×512 si l'app du Flipper est en portrait. PNG 1 bit à palette orange et noir, environ 16 Ko, non compressé.
+- **Retour** : son d'obturateur, flash blanc de l'image, chemin du fichier affiché 4 s dans la barre d'état. En cas d'échec, l'erreur s'y affiche en rouge.
+- **Heure** : le Presto n'a pas d'horloge sauvegardée.
+  - À chaque connexion, il demande l'heure au Flipper (RPC `GetDateTime`, heure locale de son RTC) et la fait avancer avec son timer.
+  - Elle sert aux noms de fichiers, aux dates FAT, et s'affiche dans la barre d'état.
+  - Elle est perdue au redémarrage, jusqu'à la connexion suivante.
+- **Carte SD** : FAT16, FAT32 ou exFAT (FatFs R0.16), en SPI à 12,5 MHz.
+  - Elle peut être insérée ou retirée à chaud : le système de fichiers est remonté si une écriture échoue.
+- **Bouton BOOT** : il n'est pas utilisé comme déclencheur. Il sert aussi de bouton utilisateur sur GPIO46, mais il tire la CS de la flash et peut perturber l'exécution en XIP.
 
 Les appuis reproduisent le service input du Flipper (`applications/services/input/input.c`) :
 
@@ -74,6 +92,7 @@ Par exemple, publier les appels à `furi_hal_speaker_start/stop` dans un message
 | Rétroéclairage | GPIO45 en PWM à 32 kHz (wrap 6200) sur CTRL de l'AP3031, même courbe que Pimoroni |
 | Tactile | FT6236 en I2C1 (SDA 30, SCL 31), adresse 0x48, INT sur GPIO32 |
 | Buzzer | GPIO43 en PWM |
+| microSD | SPI0 : SCK 34, MOSI 35, MISO 36, CS 39 ; DAT1/DAT2 (37, 38) tirés au niveau haut |
 | CYW43 | broches définies par le header de carte |
 | Resets | écran GPIO44 (impulsion au démarrage), tactile GPIO42 (maintenu haut) |
 
@@ -101,6 +120,10 @@ Par exemple, publier les appels à `furi_hal_speaker_start/stop` dans un message
 | `src/flipper_ble.c` | scan, connexion, SM (code), découverte GATT, crédit TX |
 | `src/rpc.c` | codec protobuf minimal, sans allocation, réassemblage du flux |
 | `src/ui.c` | écrans, boutons, rendu de la trame, timings des touches |
+| `src/screenshot.c`, `src/png1.c` | PNG 1 bit sans allocation, arborescence datée |
+| `src/sd_spi.c` | disk I/O FatFs pour la microSD en SPI |
+| `src/clock.c` | horloge réglée depuis le Flipper |
+| `third_party/fatfs` | FatFs R0.16 p2 (licence ChaN, de type BSD) |
 | `src/touch.c`, `src/buzzer.c`, `src/settings.c` (TLV BTstack) | |
 | `tools/genfont.py` | police 8×16 générée depuis DejaVu Sans Mono Bold |
 

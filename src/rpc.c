@@ -7,6 +7,8 @@
 #define F_COMMAND_ID 1
 #define F_COMMAND_STATUS 2
 #define F_SYSTEM_PING_REQUEST 5
+#define F_SYSTEM_GET_DATETIME_REQUEST 35
+#define F_SYSTEM_GET_DATETIME_RESPONSE 36
 #define F_GUI_START_SCREEN_STREAM 20
 #define F_GUI_STOP_SCREEN_STREAM 21
 #define F_GUI_SCREEN_FRAME 22
@@ -48,6 +50,8 @@ static size_t finish(uint8_t *out, uint32_t command_id, uint32_t field, const ui
 size_t rpc_encode_start_screen_stream(uint8_t *out, uint32_t id) { return finish(out, id, F_GUI_START_SCREEN_STREAM, NULL, 0); }
 size_t rpc_encode_stop_screen_stream(uint8_t *out, uint32_t id) { return finish(out, id, F_GUI_STOP_SCREEN_STREAM, NULL, 0); }
 size_t rpc_encode_audiovisual_alert(uint8_t *out, uint32_t id) { return finish(out, id, F_SYSTEM_PLAY_AV_ALERT, NULL, 0); }
+
+size_t rpc_encode_get_datetime(uint8_t *out, uint32_t id) { return finish(out, id, F_SYSTEM_GET_DATETIME_REQUEST, NULL, 0); }
 
 size_t rpc_encode_ping(uint8_t *out, uint32_t id) {
     static const uint8_t sub[] = {0x0a, 0x02, 'h', 'i'}; // data = "hi"
@@ -122,6 +126,8 @@ static void decode_main(const uint8_t *msg, size_t len) {
     uint32_t command_id = 0, status = 0, content = 0;
     const uint8_t *frame = NULL;
     size_t frame_len = 0;
+    rpc_datetime_t dt = {0};
+    bool have_dt = false;
     int orientation = RPC_OR_HORIZONTAL;
     pb_field_t f = {0};
     while (next_field(&p, end, &f)) {
@@ -129,7 +135,20 @@ static void decode_main(const uint8_t *msg, size_t len) {
         else if (f.field == F_COMMAND_STATUS && f.wt == WT_VARINT) status = (uint32_t)f.value;
         else if (f.field >= 4 && f.wt == WT_LEN) {
             content = f.field;
-            if (f.field == F_GUI_SCREEN_FRAME) {
+            if (f.field == F_SYSTEM_GET_DATETIME_RESPONSE) {
+                // GetDateTimeResponse { DateTime datetime = 1; }
+                const uint8_t *q = f.data, *qend = f.data + f.len;
+                pb_field_t g = {0};
+                while (next_field(&q, qend, &g)) {
+                    if (g.field != 1 || g.wt != WT_LEN) continue;
+                    const uint8_t *r = g.data, *rend = g.data + g.len;
+                    pb_field_t h = {0};
+                    uint32_t *slot[8] = {NULL, &dt.hour, &dt.minute, &dt.second, &dt.day, &dt.month, &dt.year, &dt.weekday};
+                    while (next_field(&r, rend, &h))
+                        if (h.wt == WT_VARINT && h.field >= 1 && h.field <= 7) *slot[h.field] = (uint32_t)h.value;
+                    have_dt = true;
+                }
+            } else if (f.field == F_GUI_SCREEN_FRAME) {
                 const uint8_t *q = f.data, *qend = f.data + f.len;
                 pb_field_t g = {0};
                 while (next_field(&q, qend, &g)) {
@@ -143,6 +162,7 @@ static void decode_main(const uint8_t *msg, size_t len) {
             }
         }
     }
+    if (have_dt && cbs && cbs->on_datetime) cbs->on_datetime(&dt);
     if (frame && cbs && cbs->on_frame) cbs->on_frame(frame, frame_len, orientation);
     else if (cbs && cbs->on_response) cbs->on_response(command_id, status, content);
 }

@@ -9,6 +9,7 @@ static void on_frame(const uint8_t *d, size_t len, int o) {
     printf("FRAME len=%zu orient=%d sum=%u\n", len, o, sum);
 }
 static void on_resp(uint32_t id, uint32_t st, uint32_t f) { printf("RESP id=%u status=%u field=%u\n", id, st, f); }
+static void on_dt(const rpc_datetime_t *d) { printf("DT %u-%u-%u %u:%u:%u wd%u\n", d->year, d->month, d->day, d->hour, d->minute, d->second, d->weekday); }
 static void hex(const char *n, uint8_t *b, size_t l) { printf("%s ", n); for (size_t i = 0; i < l; i++) printf("%02x", b[i]); printf("\n"); }
 int main(int argc, char **argv) {
     uint8_t b[RPC_MAX_ENCODED];
@@ -19,9 +20,10 @@ int main(int argc, char **argv) {
         hex("input0", b, rpc_encode_input(b, 1, RPC_KEY_UP, RPC_IN_PRESS));
         hex("alert", b, rpc_encode_audiovisual_alert(b, 9));
         hex("ping", b, rpc_encode_ping(b, 2));
+        hex("getdt", b, rpc_encode_get_datetime(b, 3));
         return 0;
     }
-    static rpc_callbacks_t cb = {on_frame, on_resp};
+    static rpc_callbacks_t cb = {on_frame, on_resp, on_dt};
     rpc_parser_init(&cb);
     size_t n = strlen(argv[1]) / 2, chunk = atoi(argv[2]);
     uint8_t *s = malloc(n);

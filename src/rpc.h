@@ -21,10 +21,17 @@ size_t rpc_encode_stop_screen_stream(uint8_t *out, uint32_t command_id);
 size_t rpc_encode_input(uint8_t *out, uint32_t command_id, int key, int type);
 size_t rpc_encode_audiovisual_alert(uint8_t *out, uint32_t command_id);
 size_t rpc_encode_ping(uint8_t *out, uint32_t command_id);
+size_t rpc_encode_get_datetime(uint8_t *out, uint32_t command_id);
+
+// PB_System.DateTime (local time of the Flipper RTC)
+typedef struct {
+    uint32_t year, month, day, hour, minute, second, weekday;
+} rpc_datetime_t;
 
 typedef struct {
     void (*on_frame)(const uint8_t *data, size_t len, int orientation);
     void (*on_response)(uint32_t command_id, uint32_t status, uint32_t content_field);
+    void (*on_datetime)(const rpc_datetime_t *dt);
 } rpc_callbacks_t;
 
 void rpc_parser_init(const rpc_callbacks_t *cb);

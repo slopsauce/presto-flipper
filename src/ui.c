@@ -9,10 +9,13 @@
 
 #include "btstack.h"
 #include "buzzer.h"
+#include "clock.h"
 #include "display.h"
 #include "flipper_ble.h"
+#include "flipper_frame.h"
 #include "gfx.h"
 #include "rpc.h"
+#include "screenshot.h"
 #include "settings.h"
 #include "touch.h"
 
@@ -22,8 +25,8 @@ enum {
 };
 static const uint32_t PALETTE[] = {
     [C_BG] = 0x0d1014, [C_FG] = 0xeceff1, [C_DIM] = 0x7d8790, [C_PANEL] = 0x1b2128,
-    [C_BTN] = 0x262d36, [C_BTN_HI] = 0xff8200, [C_ACCENT] = 0xff8200, [C_LCD_OFF] = 0xfe8a2c,
-    [C_LCD_ON] = 0x000000, [C_RED] = 0xe5484d, [C_GREEN] = 0x46a758, [C_BEZEL] = 0x3a434e,
+    [C_BTN] = 0x262d36, [C_BTN_HI] = 0xff8200, [C_ACCENT] = 0xff8200, [C_LCD_OFF] = FLIPPER_LCD_OFF_RGB,
+    [C_LCD_ON] = FLIPPER_LCD_ON_RGB, [C_RED] = 0xe5484d, [C_GREEN] = 0x46a758, [C_BEZEL] = 0x3a434e,
 };
 
 // ------------------------------------------------------------------ buttons
@@ -33,7 +36,7 @@ typedef enum {
     B_UP = RPC_KEY_UP, B_DOWN = RPC_KEY_DOWN, B_RIGHT = RPC_KEY_RIGHT, B_LEFT = RPC_KEY_LEFT,
     B_OK = RPC_KEY_OK, B_BACK = RPC_KEY_BACK,
     B_BRI_DN = 10, B_BRI_UP, B_ALERT, B_CLICK, B_DISC,
-    B_FORGET = 20, B_CANCEL,
+    B_FORGET = 20, B_CANCEL, B_SHOT,
     B_DIGIT0 = 30, // .. B_DIGIT0 + 9
     B_DEL = 40, B_ENTER,
     B_DEV0 = 50, // .. B_DEV0 + FBLE_MAX_DEVICES - 1
@@ -97,6 +100,11 @@ static volatile bool frame_pending;
 static bool stream_started;
 static uint32_t command_id = 1, stream_cmd_id;
 
+static char status_msg[48];
+static bool status_msg_error;
+static uint32_t status_msg_until, flash_until;
+static int last_minute = -1;
+
 static btstack_timer_source_t tick_timer;
 static uint32_t last_slow_tick;
 
@@ -105,6 +113,7 @@ static const note_t SND_DISCONNECTED[] = {{880, 80}, {659, 120}, {0, 0}};
 static const note_t SND_PASSKEY[] = {{1047, 50}, {0, 40}, {1047, 50}, {0, 0}};
 static const note_t SND_ERROR[] = {{220, 220}, {0, 0}};
 static const note_t SND_CLICK[] = {{3000, 4}, {0, 0}};
+static const note_t SND_SHUTTER[] = {{2400, 12}, {0, 25}, {1400, 30}, {0, 0}};
 
 static uint32_t now_ms(void) { return btstack_run_loop_get_time_ms(); }
 
@@ -152,26 +161,21 @@ static void draw_status_bar(void) {
     snprintf(s, sizeof s, "%s", fble_connected_name());
     gfx_fill(10, 9, 10, 10, C_GREEN);
     gfx_text(28, 6, s, 1, C_FG, -1);
-    snprintf(s, sizeof s, "Lum. %d/10  MTU %u", settings.brightness, fble_mtu());
-    gfx_text(DISP_W - 10 - gfx_text_width(s, 1), 6, s, 1, C_DIM, -1);
-}
-
-// Logical Flipper pixel (lx, ly) -> bit in the u8g2 page buffer, following
-// canvas_set_orientation(): R0 / R2 (horizontal flip) / R3 (vertical) /
-// R1 (vertical flip).
-static inline int flipper_pixel(const uint8_t *buf, int lx, int ly, int orientation) {
-    int px, py;
-    switch (orientation) {
-    case RPC_OR_HORIZONTAL_FLIP: px = 127 - lx; py = 63 - ly; break;
-    case RPC_OR_VERTICAL: px = ly; py = 63 - lx; break;
-    case RPC_OR_VERTICAL_FLIP: px = 127 - ly; py = lx; break;
-    default: px = lx; py = ly; break;
+    uint8_t color = C_DIM;
+    if (status_msg[0] && (int32_t)(now_ms() - status_msg_until) < 0) {
+        snprintf(s, sizeof s, "%s", status_msg);
+        color = status_msg_error ? C_RED : C_ACCENT;
+    } else {
+        clock_dt_t dt;
+        status_msg[0] = 0;
+        if (clock_now(&dt)) snprintf(s, sizeof s, "%02u:%02u  Lum. %d/10  MTU %u", dt.hour, dt.minute, settings.brightness, fble_mtu());
+        else snprintf(s, sizeof s, "Lum. %d/10  MTU %u", settings.brightness, fble_mtu());
     }
-    return (buf[px + (py >> 3) * 128] >> (py & 7)) & 1;
+    gfx_text(DISP_W - 10 - gfx_text_width(s, 1), 6, s, 1, color, -1);
 }
 
 static void draw_lcd(void) {
-    bool vertical = frame_orientation == RPC_OR_VERTICAL || frame_orientation == RPC_OR_VERTICAL_FLIP;
+    bool vertical = flipper_vertical(frame_orientation);
     int lw = vertical ? 64 : 128, lh = vertical ? 128 : 64;
     int tw = vertical ? 96 : LCD_W, th = LCD_H; // x3, or x1.5 when vertical
     int ox = LCD_X + (LCD_W - tw) / 2, oy = LCD_Y;
@@ -286,6 +290,7 @@ static int16_t hit_test(int x, int y) {
     for (int i = 0; i < n; i++) {
         if (x >= b[i].x && x < b[i].x + b[i].w && y >= b[i].y && y < b[i].y + b[i].h) return b[i].id;
     }
+    if (screen == SCR_REMOTE && x >= LCD_X && x < LCD_X + LCD_W && y >= LCD_Y && y < LCD_Y + LCD_H) return B_SHOT;
     if (screen == SCR_SCAN) {
         int count;
         fble_devices(&count);
@@ -300,6 +305,7 @@ static int16_t hit_test(int x, int y) {
 }
 
 static void redraw_button(int16_t id, bool down) {
+    if (id == B_SHOT) return;
     if (screen == SCR_SCAN) {
         if (id == B_FORGET) draw_button(&forget_button, down);
         else dirty_list = true;
@@ -322,6 +328,29 @@ static void send_key(int key, int type) {
 
 static void apply_brightness(void) {
     display_set_backlight((uint8_t)(settings.brightness * 255 / 10));
+}
+
+static void show_status(const char *msg, bool error) {
+    snprintf(status_msg, sizeof status_msg, "%s", msg);
+    status_msg_error = error;
+    status_msg_until = now_ms() + 4000;
+    dirty_status = true;
+}
+
+// Tap on the mirrored screen: PNG on the microSD card.
+static void take_screenshot(void) {
+    if (!stream_started) return;
+    char msg[48];
+    bool ok = screenshot_save(frame, frame_orientation, msg, sizeof msg);
+    show_status(msg, !ok);
+    printf("screenshot: %s\n", msg);
+    if (ok) {
+        buzzer_play(SND_SHUTTER);
+        gfx_fill(LCD_X, LCD_Y, LCD_W, LCD_H, C_FG); // flash, redrawn by the tick
+        flash_until = now_ms() + 80;
+    } else {
+        buzzer_play(SND_ERROR);
+    }
 }
 
 static void on_press(int16_t id) {
@@ -367,6 +396,9 @@ static void on_release(int16_t id) {
         break;
     case B_CANCEL:
         fble_disconnect(false);
+        break;
+    case B_SHOT:
+        take_screenshot();
         break;
     case B_DEL:
         if (ndigits) digits[--ndigits] = 0;
@@ -471,6 +503,8 @@ static void on_state(fble_state_t st, const char *detail) {
         uint8_t buf[RPC_MAX_ENCODED];
         stream_cmd_id = command_id++;
         send_rpc(buf, rpc_encode_start_screen_stream(buf, stream_cmd_id));
+        // Set our clock from the Flipper RTC (used for the screenshot names).
+        send_rpc(buf, rpc_encode_get_datetime(buf, command_id++));
         break;
     }
     default:
@@ -501,6 +535,16 @@ static void on_response(uint32_t id, uint32_t status, uint32_t content) {
     }
 }
 
+static void on_datetime(const rpc_datetime_t *d) {
+    clock_dt_t dt = {(uint16_t)d->year, (uint8_t)d->month, (uint8_t)d->day, (uint8_t)d->hour, (uint8_t)d->minute,
+                     (uint8_t)d->second};
+    clock_set(&dt);
+    printf("clock set from Flipper: %04lu-%02lu-%02lu %02lu:%02lu:%02lu\n", (unsigned long)d->year,
+           (unsigned long)d->month, (unsigned long)d->day, (unsigned long)d->hour, (unsigned long)d->minute,
+           (unsigned long)d->second);
+    dirty_status = true;
+}
+
 static const fble_callbacks_t fble_cbs = {
     .on_state = on_state,
     .on_devices = on_devices,
@@ -509,6 +553,7 @@ static const fble_callbacks_t fble_cbs = {
 static const rpc_callbacks_t rpc_cbs = {
     .on_frame = on_frame,
     .on_response = on_response,
+    .on_datetime = on_datetime,
 };
 
 // --------------------------------------------------------------------- tick
@@ -528,11 +573,22 @@ static void tick(btstack_timer_source_t *ts) {
         dirty_list = false;
     }
     if (screen == SCR_REMOTE) {
+        clock_dt_t dt;
+        if (clock_now(&dt) && dt.minute != last_minute) {
+            last_minute = dt.minute;
+            dirty_status = true;
+        }
+        if (status_msg[0] && (int32_t)(now - status_msg_until) >= 0) dirty_status = true;
         if (dirty_status) {
             draw_status_bar();
             dirty_status = false;
         }
-        if (frame_pending) {
+        if (flash_until && (int32_t)(now - flash_until) >= 0) {
+            flash_until = 0;
+            drawn_orientation = -1; // repaint the whole LCD area
+            frame_pending = true;
+        }
+        if (frame_pending && !flash_until) {
             frame_pending = false;
             draw_lcd();
         }
