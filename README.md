@@ -60,7 +60,9 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
   - même VID/PID (2E8A:0009) et mêmes chaînes que le périphérique stdio du SDK, donc picotool, le reset à 1200 bauds et `sdxfer` le retrouvent ;
   - `pico_stdio_usb` initialise toujours TinyUSB et appelle `tud_task()` en tâche de fond ;
   - capacité lue dans le registre CSD de la carte (CMD9) ;
-  - lectures et écritures par blocs de 4 Ko (8 secteurs) en SPI à 12,5 MHz, donc quelques centaines de Ko/s au mieux.
+  - lectures et écritures multi-blocs (CMD18/CMD25) par paquets de 4 Ko, SPI à 25 MHz : macOS vérifie la FAT (fsck) avant de monter, et abandonne si la carte est trop lente ;
+  - au passage « absente » → « présente », le premier TEST UNIT READY renvoie UNIT ATTENTION (le support a changé), pour que macOS relise la carte et la monte ;
+  - l'écran USB de la galerie affiche la taille de la carte, les Ko lus et écrits et les erreurs, rafraîchis toutes les 0,5 s.
 
 ## Captures d'écran
 

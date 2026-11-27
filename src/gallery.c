@@ -56,7 +56,7 @@ static const button_t pgdn_btn = {126, 410, 100, 56, G_PGDN, "v"};
 static const button_t usb_btn = {330, 410, 134, 56, G_USB, "USB"};
 static const button_t takeback_btn = {100, 360, 280, 64, G_TAKEBACK, NULL};
 static char usb_msg[64];
-static uint32_t takeback_confirm_until;
+static uint32_t takeback_confirm_until, usb_stats_drawn;
 static const button_t view_btns[] = {
     {12, 262, 110, 72, G_PREV, "Préc."},   {132, 262, 150, 72, G_PLAY, NULL},
     {292, 262, 110, 72, G_NEXT, "Suiv."},  {12, 350, 150, 60, G_RESTART, "Début"},
@@ -164,6 +164,16 @@ static void draw_list_screen(void) {
     gfx_text(236, 430, s, 1, C_DIM, -1);
 }
 
+static void draw_usb_stats(void) {
+    uint32_t mb, rd, wr, err;
+    usbdisk_stats(&mb, &rd, &wr, &err);
+    char s[64];
+    snprintf(s, sizeof s, "%lu Mo  lus %lu Ko  écrits %lu Ko  erreurs %lu", (unsigned long)mb, (unsigned long)rd,
+             (unsigned long)wr, (unsigned long)err);
+    gfx_fill(0, 286, DISP_W, 20, C_BG);
+    gfx_text_centered(0, 288, DISP_W, s, 1, err ? C_RED : C_DIM, -1);
+}
+
 // While the card is lent to the computer.
 static void draw_usb_screen(void) {
     gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
@@ -173,6 +183,7 @@ static void draw_usb_screen(void) {
     gfx_text_centered(0, 200, DISP_W, "Elle apparaît comme une clé USB (Presto microSD).", 1, C_FG, -1);
     gfx_text_centered(0, 222, DISP_W, "Éjecte-la dans le Finder : le Presto la reprend", 1, C_DIM, -1);
     gfx_text_centered(0, 240, DISP_W, "tout seul. Captures et galerie en pause d'ici là.", 1, C_DIM, -1);
+    draw_usb_stats();
     button_t b = takeback_btn;
     bool confirm = takeback_confirm_until != 0;
     b.label = confirm ? "Sans éjecter ? Confirmer" : "Reprendre la carte";
@@ -337,6 +348,10 @@ static void delete_current(uint32_t now) {
 
 void gallery_tick(uint32_t now) {
     if (usbdisk_lent()) {
+        if ((int32_t)(now - usb_stats_drawn) >= 500) {
+            usb_stats_drawn = now;
+            draw_usb_stats();
+        }
         if (takeback_confirm_until && (int32_t)(now - takeback_confirm_until) >= 0) {
             takeback_confirm_until = 0;
             draw_usb_screen();

@@ -13,7 +13,9 @@ uint32_t sd_sector_count(void);
 // Both run at low priority on core 0 and never preempt each other.
 static volatile bool lent;
 static volatile bool ejected;
+static volatile bool media_changed; // report UNIT ATTENTION once after lending
 static uint32_t sectors;
+static volatile uint32_t read_sectors, written_sectors, io_errors;
 
 usbdisk_result_t usbdisk_lend(void) {
     if (!tud_mounted()) return USBDISK_NO_HOST;
@@ -22,6 +24,8 @@ usbdisk_result_t usbdisk_lend(void) {
     sectors = sd_sector_count();
     if (!sectors) return USBDISK_NO_CARD;
     ejected = false;
+    media_changed = true;
+    read_sectors = written_sectors = io_errors = 0;
     lent = true;
     return USBDISK_OK;
 }
@@ -32,6 +36,13 @@ void usbdisk_take_back(void) {
 }
 
 bool usbdisk_lent(void) { return lent; }
+
+void usbdisk_stats(uint32_t *size_mb, uint32_t *read_kb, uint32_t *written_kb, uint32_t *errors) {
+    *size_mb = sectors / 2048;
+    *read_kb = read_sectors / 2;
+    *written_kb = written_sectors / 2;
+    *errors = io_errors;
+}
 bool usbdisk_host_present(void) { return tud_mounted(); }
 
 bool usbdisk_ejected_by_host(void) {
@@ -53,6 +64,13 @@ bool tud_msc_test_unit_ready_cb(uint8_t lun) {
     (void)lun;
     if (!lent) {
         tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3a, 0x00); // medium not present
+        return false;
+    }
+    if (media_changed) {
+        // "Not ready to ready change, medium may have changed": makes the
+        // host re-read the capacity and the partition table, then mount.
+        media_changed = false;
+        tud_msc_set_sense(lun, SCSI_SENSE_UNIT_ATTENTION, 0x28, 0x00);
         return false;
     }
     return true;
@@ -85,7 +103,12 @@ bool tud_msc_prevent_allow_medium_removal_cb(uint8_t lun, uint8_t prohibit_remov
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buffer, uint32_t bufsize) {
     (void)lun;
     if (!lent || offset || bufsize % 512) return -1;
-    return disk_read(0, buffer, lba, bufsize / 512) == RES_OK ? (int32_t)bufsize : -1;
+    if (disk_read(0, buffer, lba, bufsize / 512) != RES_OK) {
+        io_errors++;
+        return -1;
+    }
+    read_sectors += bufsize / 512;
+    return (int32_t)bufsize;
 }
 
 bool tud_msc_is_writable_cb(uint8_t lun) {
@@ -96,7 +119,12 @@ bool tud_msc_is_writable_cb(uint8_t lun) {
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_t bufsize) {
     (void)lun;
     if (!lent || offset || bufsize % 512) return -1;
-    return disk_write(0, buffer, lba, bufsize / 512) == RES_OK ? (int32_t)bufsize : -1;
+    if (disk_write(0, buffer, lba, bufsize / 512) != RES_OK) {
+        io_errors++;
+        return -1;
+    }
+    written_sectors += bufsize / 512;
+    return (int32_t)bufsize;
 }
 
 int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const scsi_cmd[16], void *buffer, uint16_t bufsize) {

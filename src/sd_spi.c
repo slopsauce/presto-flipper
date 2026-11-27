@@ -16,7 +16,7 @@
 #define PIN_CS PRESTO_SD_CS_PIN
 
 #define SD_INIT_HZ 400000
-#define SD_FAST_HZ 12500000
+#define SD_FAST_HZ 25000000 // SD default-speed max in SPI mode (150 MHz / 6)
 
 static DSTATUS status = STA_NOINIT;
 static bool block_addressing; // SDHC/SDXC: LBA, SDSC: byte offset
@@ -139,31 +139,39 @@ DSTATUS disk_initialize(BYTE pdrv) {
 
 DSTATUS disk_status(BYTE pdrv) { return pdrv ? STA_NOINIT : status; }
 
+// Multi-block transfers (CMD18 / CMD25): one command for the whole run
+// instead of one per sector. Needed for USB mass storage: macOS runs fsck on
+// the FAT before mounting and gives up if the card is too slow.
 DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count) {
     if (pdrv || !count) return RES_PARERR;
     if (status & STA_NOINIT) return RES_NOTRDY;
-    for (; count; count--, sector++, buff += 512) {
-        uint32_t addr = block_addressing ? (uint32_t)sector : (uint32_t)sector * 512;
-        if (send_cmd(17, addr) != 0 || !rx_block(buff, 512)) {
-            deselect();
-            return RES_ERROR;
-        }
+    uint32_t addr = block_addressing ? (uint32_t)sector : (uint32_t)sector * 512;
+    bool ok;
+    if (count == 1) {
+        ok = send_cmd(17, addr) == 0 && rx_block(buff, 512);
+    } else {
+        ok = send_cmd(18, addr) == 0;
+        for (; ok && count; count--, buff += 512) ok = rx_block(buff, 512);
+        send_cmd(12, 0); // STOP_TRANSMISSION
     }
     deselect();
-    return RES_OK;
+    return ok ? RES_OK : RES_ERROR;
 }
 
 DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count) {
     if (pdrv || !count) return RES_PARERR;
     if (status & STA_NOINIT) return RES_NOTRDY;
-    for (; count; count--, sector++, buff += 512) {
-        uint32_t addr = block_addressing ? (uint32_t)sector : (uint32_t)sector * 512;
-        if (send_cmd(24, addr) != 0 || !tx_block(buff, 0xfe)) {
-            deselect();
-            return RES_ERROR;
-        }
+    uint32_t addr = block_addressing ? (uint32_t)sector : (uint32_t)sector * 512;
+    bool ok;
+    if (count == 1) {
+        ok = send_cmd(24, addr) == 0 && tx_block(buff, 0xfe);
+    } else {
+        ok = send_cmd(25, addr) == 0;
+        for (; ok && count; count--, buff += 512) ok = tx_block(buff, 0xfc);
+        if (wait_ready(500)) xfer(0xfd); // stop token
+        else ok = false;
     }
-    bool ok = wait_ready(500);
+    ok = wait_ready(500) && ok;
     deselect();
     return ok ? RES_OK : RES_ERROR;
 }
