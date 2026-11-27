@@ -193,9 +193,15 @@ static void draw_usb_screen(void) {
 // Fits the canvas into the LCD box, nearest neighbour, centred. Our files are
 // x4 bitmaps of the 128x64 screen, so this lands exactly on x3 (or x1.5 for
 // portrait), like the live mirror.
+// Each pixel of the box is written once, with its final colour, after the
+// scanout has left the box: GIF frames neither flicker nor tear.
+#define INFO_Y (LCD_Y + LCD_H + 6) // 232: below the bezel
+#define INFO_H 26
+
 static void draw_image(void) {
-    gfx_fill(LCD_X - 8, LCD_Y - 6, LCD_W + 16, LCD_H + 12, C_BEZEL);
+    const int bx = LCD_X - 8, by = LCD_Y - 6, bw = LCD_W + 16, bh = LCD_H + 12;
     if (!view_ok) {
+        gfx_fill(bx, by, bw, bh, C_BEZEL);
         gfx_fill(LCD_X, LCD_Y, LCD_W, LCD_H, C_BG);
         gfx_text_centered(LCD_X, LCD_Y + LCD_H / 2 - 8, LCD_W, view_err, 1, C_RED, -1);
         return;
@@ -216,7 +222,11 @@ static void draw_image(void) {
     static uint8_t line[LCD_W];
     uint8_t *fb = display_fb();
     int built = -1;
-    display_wait_scan_outside(LCD_Y - 6, LCD_Y + LCD_H + 6); // GIF playback: no tearing
+    display_wait_scan_outside(by, INFO_Y + INFO_H); // the info line is redrawn right after
+    gfx_fill(bx, by, bw, oy - by, C_BEZEL);
+    gfx_fill(bx, oy + th, bw, by + bh - oy - th, C_BEZEL);
+    gfx_fill(bx, oy, ox - bx, th, C_BEZEL);
+    gfx_fill(ox + tw, oy, bx + bw - ox - tw, th, C_BEZEL);
     for (int ty = 0; ty < th; ty++) {
         int sy = (2 * ty + 1) * img.h / (2 * th);
         if (sy != built) {
@@ -228,7 +238,6 @@ static void draw_image(void) {
 }
 
 static void draw_info(void) {
-    gfx_fill(0, 230, DISP_W, 28, C_BG);
     char s[64];
     if (!view_ok) s[0] = 0;
     else if (is_gif)
@@ -238,7 +247,14 @@ static void draw_info(void) {
     if (is_gif && gif_total_cs)
         snprintf(s + strlen(s), sizeof s - strlen(s), " / %lu,%lu s", (unsigned long)(gif_total_cs / 100),
                  (unsigned long)(gif_total_cs / 10 % 10));
-    gfx_text_centered(0, 236, DISP_W, s, 1, C_DIM, -1);
+    // Opaque text and fills around it, never over it: no blank flash between
+    // two GIF frames. Rows INFO_Y..INFO_Y+INFO_H-1, just below the bezel.
+    int w = gfx_text_width(s, 1), x = (DISP_W - w) / 2;
+    gfx_fill(0, INFO_Y, x, INFO_H, C_BG);
+    gfx_fill(x + w, INFO_Y, DISP_W - x - w, INFO_H, C_BG);
+    gfx_fill(x, INFO_Y, w, 4, C_BG);
+    gfx_fill(x, INFO_Y + 20, w, INFO_H - 20, C_BG);
+    if (w) gfx_text(x, INFO_Y + 4, s, 1, C_DIM, C_BG);
 }
 
 static void draw_view_button(const button_t *b) {
