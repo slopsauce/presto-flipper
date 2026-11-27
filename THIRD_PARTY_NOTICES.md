@@ -1,25 +1,25 @@
-# Licences tierces
+# Third-party notices
 
-Le code du firmware est sous licence MIT (voir `LICENSE`). Certains fichiers
-viennent d'autres projets, ou en dérivent, et gardent leur licence :
+The firmware code is under the MIT licence (see `LICENSE`). Some files come
+from, or are derived from, other projects and keep their licence:
 
-| Fichiers | Origine | Licence |
+| Files | Origin | Licence |
 |---|---|---|
-| `src/display.c`, `src/st7701_palette.pio`, `src/st7701_parallel.pio`, `src/st7701_timing.pio` | portage C / copies du driver ST7701 de [pimoroni/presto](https://github.com/pimoroni/presto) (`drivers/st7701`), idée de la palette par Dmitry GR | MIT, Pimoroni Ltd (texte ci-dessous) |
-| `src/ws2812.pio` | [raspberrypi/pico-examples](https://github.com/raspberrypi/pico-examples), `pio/ws2812` | BSD-3-Clause, Raspberry Pi (texte ci-dessous) |
-| `third_party/fatfs/` | FatFs R0.16 p2, ChaN | licence FatFs (type BSD à une clause), `third_party/fatfs/LICENSE.txt` |
-| `tools/fonts/helvB08.bdf`, `tools/fonts/haxrcorp4089.ttf`, `src/font_flipper.c` | polices de l'interface du Flipper Zero, via [u8g2](https://github.com/olikraus/u8g2) | X11 (Adobe/DEC) et CC BY-SA 3.0, `tools/fonts/LICENSE-fonts.md` |
+| `src/display.c`, `src/st7701_palette.pio`, `src/st7701_parallel.pio`, `src/st7701_timing.pio` | C port / copies of the ST7701 driver of [pimoroni/presto](https://github.com/pimoroni/presto) (`drivers/st7701`), palette idea by Dmitry GR | MIT, Pimoroni Ltd (text below) |
+| `src/ws2812.pio` | [raspberrypi/pico-examples](https://github.com/raspberrypi/pico-examples), `pio/ws2812` | BSD-3-Clause, Raspberry Pi (text below) |
+| `third_party/fatfs/` | FatFs R0.16 p2, ChaN | FatFs licence (1-clause BSD style), `third_party/fatfs/LICENSE.txt` |
+| `tools/fonts/helvB08.bdf`, `tools/fonts/haxrcorp4089.ttf`, `src/font_flipper.c` | the Flipper Zero UI fonts, via [u8g2](https://github.com/olikraus/u8g2) | X11 (Adobe/DEC) and CC BY-SA 3.0, `tools/fonts/LICENSE-fonts.md` |
 
-Absents du dépôt mais liés au firmware par le pico-sdk : pico-sdk
-(BSD-3-Clause), TinyUSB (MIT), cyw43-driver et BTstack, sous leurs propres
-licences (voir `lib/cyw43-driver/LICENSE` et `lib/btstack/LICENSE` dans le
-pico-sdk). Qui diffuse un `.uf2` compilé doit respecter ces conditions.
+Not in this repository, but linked into the firmware by the pico-sdk: pico-sdk
+(BSD-3-Clause), TinyUSB (MIT), cyw43-driver and BTstack, under their own
+licences (see `lib/cyw43-driver/LICENSE` and `lib/btstack/LICENSE` in the
+pico-sdk). Anyone distributing a built `.uf2` must follow those terms.
 
-Le protocole RPC et le service série BLE du Flipper Zero sont réimplémentés
-(`src/rpc.c`, `src/flipper_ble.c`) à partir de la lecture des sources
-publiques de flipperzero-firmware et flipperzero-protobuf, sans en copier de
-code. Le test sur PC `tests/rpc_test.py` compile les `.proto` officiels, qui
-ne sont pas inclus ici.
+The Flipper Zero RPC and BLE serial protocol are implemented from scratch
+(`src/rpc.c`, `src/flipper_ble.c`), from reading the public
+flipperzero-firmware and flipperzero-protobuf sources; no code is copied from
+them. The PC test `tests/rpc_test.py` compiles the official `.proto` files,
+which are not included here.
 
 ## pimoroni/presto (MIT)
 

@@ -1,13 +1,13 @@
-# Polices de l'interface
+# UI fonts
 
-Les deux polices de texte de l'interface du Flipper Zero, converties en
-tableaux C par `tools/genfont_flipper.py` (`src/font_flipper.c`). Le code du
-firmware n'est pas concerné par ces licences, seulement les données de police.
+The two text fonts of the Flipper Zero UI, converted to C arrays by
+`tools/genfont_flipper.py` (`src/font_flipper.c`). These licences cover the
+font data only, not the firmware code.
 
 ## helvB08.bdf (Flipper FontPrimary)
 
-Adobe Helvetica Bold 11 px, BDF X11 (copie de u8g2, `tools/font/bdf`).
-Notice d'origine, à conserver avec toute copie :
+Adobe Helvetica Bold 11 px, X11 BDF (copied from u8g2, `tools/font/bdf`).
+Original notice, to be kept with any copy:
 
 ```
  Copyright 1984-1989, 1994 Adobe Systems Incorporated.
@@ -33,13 +33,13 @@ Notice d'origine, à conserver avec toute copie :
 
 ## haxrcorp4089.ttf (Flipper FontSecondary)
 
-HaxrCorp 4089, Copyright sahwar 2009, sous licence Creative Commons
-Attribution - Partage dans les mêmes conditions 3.0 (CC BY-SA 3.0),
-https://creativecommons.org/licenses/by-sa/3.0/ (copie de u8g2,
+HaxrCorp 4089, Copyright sahwar 2009, under the Creative Commons
+Attribution-ShareAlike 3.0 licence (CC BY-SA 3.0),
+https://creativecommons.org/licenses/by-sa/3.0/ (copied from u8g2,
 `tools/font/ttf`).
 
-La police n'a pas de lettres accentuées : `genfont_flipper.py` compose
-à â ä ç é è ê ë î ï ô ö ù û ü À Â Ç É È Ê Î Ô Ù Û et ° à partir des lettres de
-base et de petits signes. Ces glyphes composés, et la police convertie dans
-`src/font_flipper.c`, sont une adaptation de HaxrCorp 4089, diffusée sous la
-même licence CC BY-SA 3.0.
+The font has no accented letters: `genfont_flipper.py` composes
+à â ä ç é è ê ë î ï ô ö ù û ü À Â Ç É È Ê Î Ô Ù Û and ° from the base letters
+and small marks. These composed glyphs, and the converted font in
+`src/font_flipper.c`, are an adaptation of HaxrCorp 4089, released under the
+same CC BY-SA 3.0 licence.

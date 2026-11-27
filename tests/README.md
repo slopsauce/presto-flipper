@@ -1,26 +1,26 @@
-# Tests sur PC
+# Tests on a PC
 
-Rien ici ne tourne sur le Presto : ce sont des harnais C compilés avec gcc,
-qui réutilisent les sources du firmware avec FatFs sur une image disque
-(`sd.img`, créée par `mkfs.fat -F 32`, remplie et relue avec mtools).
-Les résultats sont comparés à PIL (Pillow) et au codec protobuf officiel.
+Nothing here runs on the Presto: these are C harnesses built with gcc, which
+reuse the firmware sources with FatFs on a disk image (`sd.img`, created with
+`mkfs.fat -F 32`, filled and read back with mtools). Results were checked
+against PIL (Pillow) and the official protobuf codec.
 
-**Non-régression** : `./run.sh` compile tous les harnais (dossier `build/`),
-recrée `sd.img` avec `make_fixture.py` (arborescence de captures fixe : PNG
-« stored », portrait, GIF animé, PNG compressé refusé) et affiche une
-empreinte par écran rendu et par fichier écrit. Avant un refactor :
-`./run.sh > golden.txt`, après : `./run.sh | diff golden.txt -`.
-Dépendances : gcc, Pillow, mkfs.fat, mtools. `host_stubs.c` et `pico/time.h`
-remplacent l'USB et le SDK.
+**Regression check**: `./run.sh` builds every harness (into `build/`),
+recreates `sd.img` with `make_fixture.py` (a fixed capture tree: "stored" PNGs,
+a portrait one, an animated GIF, a compressed PNG that must be refused) and
+prints a hash per rendered screen and per written file. Before a refactor:
+`./run.sh > golden.txt`, after it: `./run.sh | diff golden.txt -`.
+Needs gcc, Pillow, mkfs.fat and mtools. `host_stubs.c` and `pico/time.h`
+stand in for USB and the SDK.
 
-| Fichier | Vérifie |
+| File | Checks |
 |---|---|
-| `rpc_harness.c` + `rpc_test.py` | encodage/décodage RPC contre les `.proto` du Flipper, flux découpé |
-| `screenshot_host.c` + `host_disk.c` | chemins datés, PNG relu par PIL |
-| `gif1_roundtrip.c` | encodeur GIF : bruit, resets LZW, sous-rectangles, délais |
-| `gifrec_host.c` | animation simulée, limites, rotation |
-| `imgread_host.c` | lecteurs PNG/GIF contre PIL (filtres, IDAT coupé, entrelacement, disposal) |
-| `gallery_host.c`, `gallery_delete_host.c` | navigation, lecture, rendu des écrans, suppression |
+| `rpc_harness.c` + `rpc_test.py` | RPC encoding/decoding against the Flipper `.proto` files, split stream |
+| `screenshot_host.c` + `host_disk.c` | dated paths, PNG read back by PIL |
+| `gif1_roundtrip.c` | GIF encoder: noise, LZW resets, sub-rectangles, delays |
+| `gifrec_host.c` | simulated animation, limits, rotation |
+| `imgread_host.c` | PNG/GIF readers against PIL (filters, split IDAT, interlacing, disposal) |
+| `gallery_host.c`, `gallery_delete_host.c` | navigation, playback, screen rendering, deletion |
 
-Il faut aussi `ft.c` (un `get_fattime()` fixe) et de petits stubs (`pico/time.h`,
-`display_fb()`...), définis dans chaque harnais ou à recréer.
+`rpc_test.py` needs the official `.proto` files, not included here: see the
+first line of the script.
