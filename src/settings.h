@@ -7,7 +7,7 @@ typedef struct {
     uint8_t brightness; // 1..10
     uint8_t volume;     // 0..100
     bool key_clicks;
-    uint8_t reserved;
+    bool diag;          // key diagnostics in the status bar + USB logs
 } settings_t;
 
 extern settings_t settings;

@@ -7,6 +7,7 @@
 #include "display.h"
 #include "flipper_ble.h"
 #include "gfx.h"
+#include "leds.h"
 #include "hardware/sync.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
@@ -29,6 +30,7 @@ int main(void) {
         for (;;) sleep_ms(1000);
     }
 
+    leds_init(); // after the CYW43 has taken its PIO state machine
     settings_load();
     ui_init();
     fble_init(ui_ble_callbacks());

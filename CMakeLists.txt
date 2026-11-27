@@ -50,6 +50,9 @@ add_executable(presto_flipper
   src/gifrec.c
   src/imgread.c
   src/gallery.c
+  src/leds.c
+  src/usb_desc.c
+  src/usb_disk.c
   src/screenshot.c
   src/sd_spi.c
   third_party/fatfs/ff.c
@@ -59,6 +62,7 @@ add_executable(presto_flipper
 pico_generate_pio_header(presto_flipper ${CMAKE_CURRENT_LIST_DIR}/src/st7701_timing.pio)
 pico_generate_pio_header(presto_flipper ${CMAKE_CURRENT_LIST_DIR}/src/st7701_parallel.pio)
 pico_generate_pio_header(presto_flipper ${CMAKE_CURRENT_LIST_DIR}/src/st7701_palette.pio)
+pico_generate_pio_header(presto_flipper ${CMAKE_CURRENT_LIST_DIR}/src/ws2812.pio)
 
 # btstack_config.h lives in src/
 target_include_directories(presto_flipper PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src ${CMAKE_CURRENT_LIST_DIR}/third_party/fatfs)
@@ -67,6 +71,13 @@ target_compile_definitions(presto_flipper PRIVATE
   PICO_STACK_SIZE=0x1000          # whole SCRATCH_Y for core0 (uECC, BTstack)
   PICO_FLASH_BANK_TOTAL_SIZE=8192 # BTstack TLV: bonding keys + our settings
   PICO_FLASH_ASSUME_CORE1_SAFE=1  # core 1 only runs RAM code (see display.c)
+  # We provide TinyUSB config + descriptors (CDC + MSC + reset interface);
+  # pico_stdio_usb still inits TinyUSB and runs tud_task() in the background.
+  PICO_STDIO_USB_ENABLE_IRQ_BACKGROUND_TASK=1
+  PICO_STDIO_USB_ENABLE_TINYUSB_INIT=1
+  PICO_ENABLE_USB_RESET_VIA_BAUD_RATE=1
+  PICO_ENABLE_USB_RESET_VIA_VENDOR_INTERFACE=1
+  PICO_USB_RESET_SUPPORT_MS_OS_20_DESCRIPTOR=0
 )
 
 target_compile_options(presto_flipper PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -83,6 +94,7 @@ target_link_libraries(presto_flipper
   pico_cyw43_arch_none      # threadsafe_background, no lwIP
   pico_btstack_ble
   pico_btstack_cyw43
+  tinyusb_device
 )
 
 # GPIO0/1 are not free on the Presto (GPIO1 = LCD D0): logs over USB only.

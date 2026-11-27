@@ -22,6 +22,8 @@ size_t rpc_encode_input(uint8_t *out, uint32_t command_id, int key, int type);
 size_t rpc_encode_audiovisual_alert(uint8_t *out, uint32_t command_id);
 size_t rpc_encode_ping(uint8_t *out, uint32_t command_id);
 size_t rpc_encode_get_datetime(uint8_t *out, uint32_t command_id);
+// PB_Property.GetRequest, e.g. key "power.charge" -> charge.level, charge.state
+size_t rpc_encode_property_get(uint8_t *out, uint32_t command_id, const char *key);
 
 // PB_System.DateTime (local time of the Flipper RTC)
 typedef struct {
@@ -32,6 +34,8 @@ typedef struct {
     void (*on_frame)(const uint8_t *data, size_t len, int orientation);
     void (*on_response)(uint32_t command_id, uint32_t status, uint32_t content_field);
     void (*on_datetime)(const rpc_datetime_t *dt);
+    // PB_Property.GetResponse (one per key; strings are NUL-terminated copies)
+    void (*on_property)(const char *key, const char *value);
 } rpc_callbacks_t;
 
 void rpc_parser_init(const rpc_callbacks_t *cb);

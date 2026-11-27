@@ -186,3 +186,23 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff) {
 }
 
 void sd_forget(void) { status = STA_NOINIT; } // card removed: re-init next time
+
+// Card size in 512-byte sectors, from the CSD register (CMD9). 0 on error.
+uint32_t sd_sector_count(void) {
+    if (status & STA_NOINIT) return 0;
+    uint8_t csd[16];
+    uint32_t n = 0;
+    if (send_cmd(9, 0) == 0 && rx_block(csd, 16)) {
+        if ((csd[0] >> 6) == 1) { // CSD v2 (SDHC/SDXC): (C_SIZE + 1) x 512 KiB
+            uint32_t c_size = ((uint32_t)(csd[7] & 0x3f) << 16) | ((uint32_t)csd[8] << 8) | csd[9];
+            n = (c_size + 1) * 1024;
+        } else { // CSD v1 (SDSC)
+            uint32_t read_bl_len = csd[5] & 0x0f;
+            uint32_t c_size = ((uint32_t)(csd[6] & 0x03) << 10) | ((uint32_t)csd[7] << 2) | (csd[8] >> 6);
+            uint32_t mult = ((uint32_t)(csd[9] & 0x03) << 1) | (csd[10] >> 7);
+            n = ((c_size + 1) << (mult + 2)) << read_bl_len >> 9;
+        }
+    }
+    deselect();
+    return n;
+}

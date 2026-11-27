@@ -9,6 +9,8 @@
 #define F_SYSTEM_PING_REQUEST 5
 #define F_SYSTEM_GET_DATETIME_REQUEST 35
 #define F_SYSTEM_GET_DATETIME_RESPONSE 36
+#define F_PROPERTY_GET_REQUEST 61
+#define F_PROPERTY_GET_RESPONSE 62
 #define F_GUI_START_SCREEN_STREAM 20
 #define F_GUI_STOP_SCREEN_STREAM 21
 #define F_GUI_SCREEN_FRAME 22
@@ -52,6 +54,17 @@ size_t rpc_encode_stop_screen_stream(uint8_t *out, uint32_t id) { return finish(
 size_t rpc_encode_audiovisual_alert(uint8_t *out, uint32_t id) { return finish(out, id, F_SYSTEM_PLAY_AV_ALERT, NULL, 0); }
 
 size_t rpc_encode_get_datetime(uint8_t *out, uint32_t id) { return finish(out, id, F_SYSTEM_GET_DATETIME_REQUEST, NULL, 0); }
+
+size_t rpc_encode_property_get(uint8_t *out, uint32_t id, const char *key) {
+    uint8_t sub[24], *p = sub;
+    size_t n = strlen(key);
+    if (n > sizeof sub - 2) n = sizeof sub - 2;
+    p = put_tag(p, 1, WT_LEN);
+    p = put_varint(p, (uint32_t)n);
+    memcpy(p, key, n);
+    p += n;
+    return finish(out, id, F_PROPERTY_GET_REQUEST, sub, (size_t)(p - sub));
+}
 
 size_t rpc_encode_ping(uint8_t *out, uint32_t id) {
     static const uint8_t sub[] = {0x0a, 0x02, 'h', 'i'}; // data = "hi"
@@ -135,6 +148,21 @@ static void decode_main(const uint8_t *msg, size_t len) {
         else if (f.field == F_COMMAND_STATUS && f.wt == WT_VARINT) status = (uint32_t)f.value;
         else if (f.field >= 4 && f.wt == WT_LEN) {
             content = f.field;
+            if (f.field == F_PROPERTY_GET_RESPONSE && cbs && cbs->on_property) {
+                char key[40] = "", value[24] = "";
+                const uint8_t *q = f.data, *qend = f.data + f.len;
+                pb_field_t g = {0};
+                while (next_field(&q, qend, &g)) {
+                    if (g.wt != WT_LEN) continue;
+                    char *dst = g.field == 1 ? key : g.field == 2 ? value : NULL;
+                    size_t cap = g.field == 1 ? sizeof key : sizeof value;
+                    if (!dst) continue;
+                    size_t n = g.len < cap - 1 ? g.len : cap - 1;
+                    memcpy(dst, g.data, n);
+                    dst[n] = 0;
+                }
+                cbs->on_property(key, value);
+            }
             if (f.field == F_SYSTEM_GET_DATETIME_RESPONSE) {
                 // GetDateTimeResponse { DateTime datetime = 1; }
                 const uint8_t *q = f.data, *qend = f.data + f.len;

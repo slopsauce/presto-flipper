@@ -10,6 +10,7 @@
 #include "imgread.h"
 #include "screenshot.h"
 #include "ui_common.h"
+#include "usb_disk.h"
 
 #define MAX_ENTRIES 128
 #define NAME_LEN 40
@@ -19,7 +20,7 @@
 
 enum {
     G_NONE = -1,
-    G_BACK = 100, G_PGUP, G_PGDN, G_PREV, G_NEXT, G_PLAY, G_RESTART, G_DELETE,
+    G_BACK = 100, G_PGUP, G_PGDN, G_PREV, G_NEXT, G_PLAY, G_RESTART, G_DELETE, G_USB, G_TAKEBACK,
     G_ROW0 = 200,
 };
 
@@ -52,6 +53,10 @@ static const button_t back_btn = {372, 8, 100, 44, G_BACK, "Retour"};
 static const button_t view_back_btn = {172, 404, 110, 60, G_BACK, "Retour"};
 static const button_t pgup_btn = {16, 410, 100, 56, G_PGUP, "^"};
 static const button_t pgdn_btn = {126, 410, 100, 56, G_PGDN, "v"};
+static const button_t usb_btn = {330, 410, 134, 56, G_USB, "USB"};
+static const button_t takeback_btn = {100, 360, 280, 64, G_TAKEBACK, NULL};
+static char usb_msg[64];
+static uint32_t takeback_confirm_until;
 static const button_t view_btns[] = {
     {12, 262, 110, 72, G_PREV, "Préc."},   {132, 262, 150, 72, G_PLAY, NULL},
     {292, 262, 110, 72, G_NEXT, "Suiv."},  {12, 350, 150, 60, G_RESTART, "Début"},
@@ -144,6 +149,8 @@ static void draw_list_screen(void) {
     if (level == LV_FOLDERS) snprintf(title, sizeof title, "Galerie");
     else snprintf(title, sizeof title, "%s", folder);
     draw_header(title, 2);
+    ui_draw_button(&usb_btn, pressed == G_USB);
+    if (usb_msg[0]) gfx_text_centered(0, 388, DISP_W, usb_msg, 1, C_RED, -1);
     if (!count) {
         gfx_text_centered(0, 200, DISP_W, message, 1, C_DIM, -1);
         return;
@@ -154,7 +161,22 @@ static void draw_list_screen(void) {
     char s[40];
     snprintf(s, sizeof s, "%d-%d / %d%s", first + 1, first + ROWS < count ? first + ROWS : count, count,
              truncated ? "+" : "");
-    gfx_text(244, 430, s, 1, C_DIM, -1);
+    gfx_text(236, 430, s, 1, C_DIM, -1);
+}
+
+// While the card is lent to the computer.
+static void draw_usb_screen(void) {
+    gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
+    draw_header("Galerie", 2);
+    gfx_text_centered(0, 110, DISP_W, "Carte SD prêtée", 2, C_ACCENT, -1);
+    gfx_text_centered(0, 146, DISP_W, "à l'ordinateur", 2, C_ACCENT, -1);
+    gfx_text_centered(0, 200, DISP_W, "Elle apparaît comme une clé USB (Presto microSD).", 1, C_FG, -1);
+    gfx_text_centered(0, 222, DISP_W, "Éjecte-la dans le Finder : le Presto la reprend", 1, C_DIM, -1);
+    gfx_text_centered(0, 240, DISP_W, "tout seul. Captures et galerie en pause d'ici là.", 1, C_DIM, -1);
+    button_t b = takeback_btn;
+    bool confirm = takeback_confirm_until != 0;
+    b.label = confirm ? "Sans éjecter ? Confirmer" : "Reprendre la carte";
+    ui_draw_button_colored(&b, pressed == G_TAKEBACK, confirm ? C_RED : C_FG);
 }
 
 // Fits the canvas into the LCD box, nearest neighbour, centred. Our files are
@@ -238,7 +260,8 @@ static void draw_view_screen(void) {
 }
 
 void gallery_redraw(void) {
-    if (level == LV_VIEW) draw_view_screen();
+    if (usbdisk_lent()) draw_usb_screen();
+    else if (level == LV_VIEW) draw_view_screen();
     else draw_list_screen();
 }
 
@@ -313,6 +336,13 @@ static void delete_current(uint32_t now) {
 }
 
 void gallery_tick(uint32_t now) {
+    if (usbdisk_lent()) {
+        if (takeback_confirm_until && (int32_t)(now - takeback_confirm_until) >= 0) {
+            takeback_confirm_until = 0;
+            draw_usb_screen();
+        }
+        return;
+    }
     if (level != LV_VIEW) return;
     if (confirm_until && (int32_t)(now - confirm_until) >= 0) {
         confirm_until = 0;
@@ -345,7 +375,13 @@ void gallery_tick(uint32_t now) {
 // -------------------------------------------------------------------- input
 
 static int16_t hit(int x, int y) {
+    if (usbdisk_lent()) {
+        if (button_hit(&back_btn, x, y)) return G_BACK;
+        if (button_hit(&takeback_btn, x, y)) return G_TAKEBACK;
+        return G_NONE;
+    }
     if (button_hit(level == LV_VIEW ? &view_back_btn : &back_btn, x, y)) return G_BACK;
+    if (level != LV_VIEW && button_hit(&usb_btn, x, y)) return G_USB;
     if (level == LV_VIEW) {
         for (int i = 0; i < N_VIEW; i++)
             if (button_hit(&view_btns[i], x, y)) {
@@ -365,7 +401,13 @@ static int16_t hit(int x, int y) {
 }
 
 static void redraw_pressed(int16_t id) {
-    if (id == G_BACK) ui_draw_button(level == LV_VIEW ? &view_back_btn : &back_btn, pressed == G_BACK);
+    if (usbdisk_lent()) {
+        if (id == G_BACK) ui_draw_button(&back_btn, pressed == G_BACK);
+        else draw_usb_screen();
+        return;
+    }
+    if (id == G_USB) ui_draw_button(&usb_btn, pressed == G_USB);
+    else if (id == G_BACK) ui_draw_button(level == LV_VIEW ? &view_back_btn : &back_btn, pressed == G_BACK);
     else if (id == G_PGUP) ui_draw_button(&pgup_btn, pressed == G_PGUP);
     else if (id == G_PGDN) ui_draw_button(&pgdn_btn, pressed == G_PGDN);
     else if (id >= G_ROW0) draw_row(first + id - G_ROW0);
@@ -385,7 +427,36 @@ bool gallery_touch(bool down, int x, int y, uint32_t now) {
     if (id == G_NONE) return true;
     redraw_pressed(id);
 
+    if (usbdisk_lent()) {
+        if (id == G_BACK) return false; // leave the gallery, the card stays lent
+        if (id == G_TAKEBACK) {
+            if (!takeback_confirm_until) {
+                takeback_confirm_until = now + 3000;
+                draw_usb_screen();
+            } else {
+                takeback_confirm_until = 0;
+                usbdisk_take_back();
+                level = LV_FOLDERS;
+                load_list();
+                gallery_redraw();
+            }
+        }
+        return true;
+    }
+
     switch (id) {
+    case G_USB:
+        gallery_close();
+        switch (usbdisk_lend()) {
+        case USBDISK_OK:
+            usb_msg[0] = 0;
+            takeback_confirm_until = 0;
+            break;
+        case USBDISK_NO_HOST: snprintf(usb_msg, sizeof usb_msg, "Branche le Presto à un ordinateur en USB."); break;
+        default: snprintf(usb_msg, sizeof usb_msg, "Pas de carte SD utilisable."); break;
+        }
+        gallery_redraw();
+        break;
     case G_BACK:
         if (level == LV_VIEW) {
             gallery_close();
@@ -462,6 +533,7 @@ bool gallery_touch(bool down, int x, int y, uint32_t now) {
 
 void gallery_open(void) {
     gallery_close();
+    usb_msg[0] = 0;
     level = LV_FOLDERS;
     pressed = G_NONE;
     load_list();

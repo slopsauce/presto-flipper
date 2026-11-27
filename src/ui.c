@@ -21,6 +21,8 @@
 #include "settings.h"
 #include "touch.h"
 #include "gallery.h"
+#include "leds.h"
+#include "usb_disk.h"
 #include "ui_common.h"
 
 // ------------------------------------------------------------------ palette
@@ -37,7 +39,7 @@ typedef enum {
     B_UP = RPC_KEY_UP, B_DOWN = RPC_KEY_DOWN, B_RIGHT = RPC_KEY_RIGHT, B_LEFT = RPC_KEY_LEFT,
     B_OK = RPC_KEY_OK, B_BACK = RPC_KEY_BACK,
     B_BRI_DN = 10, B_BRI_UP, B_ALERT, B_CLICK, B_DISC,
-    B_FORGET = 20, B_CANCEL, B_SHOT, B_GALLERY,
+    B_FORGET = 20, B_CANCEL, B_SHOT, B_GALLERY, B_STATUS,
     B_DIGIT0 = 30, // .. B_DIGIT0 + 9
     B_DEL = 40, B_ENTER,
     B_DEV0 = 50, // .. B_DEV0 + FBLE_MAX_DEVICES - 1
@@ -112,6 +114,12 @@ static struct {
     char seq[12];
 } diag;
 static uint32_t shot_cooldown_until;
+#define DIAG_PRESS_MS 800
+#define BATTERY_POLL_MS 30000
+static bool status_long;
+static int battery_level = -1; // %, -1 = unknown
+static bool battery_charging;
+static uint32_t battery_asked;
 static uint32_t last_rec_second = UINT32_MAX;
 static int last_minute = -1;
 
@@ -192,9 +200,9 @@ static void draw_status_bar(void) {
         fble_stats(&credit, &queued, &stalls, &dropped);
         touch_stats(&terr, &glitches);
         uint32_t sent = diag.last_id - diag.first_id + 1;
-        snprintf(s, sizeof s, "%s %s ack %lu/%lu cr %lu q%lu g%lu", names[diag.key], diag.seq,
+        snprintf(s, sizeof s, "%s %s ack %lu/%lu cr %lu q%lu g%lu mtu %u", names[diag.key], diag.seq,
                  (unsigned long)diag.acks, (unsigned long)sent, (unsigned long)credit, (unsigned long)queued,
-                 (unsigned long)glitches);
+                 (unsigned long)glitches, fble_mtu());
         color = diag.errors || dropped || stalls ? C_RED : C_DIM;
         if (diag.errors)
             snprintf(s, sizeof s, "%s %s ERREUR RPC %lu (x%lu)", names[diag.key], diag.seq,
@@ -208,8 +216,11 @@ static void draw_status_bar(void) {
     } else {
         clock_dt_t dt;
         status_msg[0] = 0;
-        if (clock_now(&dt)) snprintf(s, sizeof s, "%02u:%02u  Lum. %d/10  MTU %u", dt.hour, dt.minute, settings.brightness, fble_mtu());
-        else snprintf(s, sizeof s, "Lum. %d/10  MTU %u", settings.brightness, fble_mtu());
+        int n = 0;
+        if (clock_now(&dt)) n = snprintf(s, sizeof s, "%02u:%02u  ", dt.hour, dt.minute);
+        if (battery_level >= 0)
+            n += snprintf(s + n, sizeof s - n, "Bat %d%%%s  ", battery_level, battery_charging ? "+" : "");
+        snprintf(s + n, sizeof s - n, "Lum %d/10", settings.brightness);
     }
     // Opaque: a long message may run over the Flipper name on the left.
     gfx_text(DISP_W - 10 - gfx_text_width(s, 1), 6, s, 1, color, C_PANEL);
@@ -339,6 +350,7 @@ static int16_t hit_test(int x, int y) {
         if (x >= b[i].x && x < b[i].x + b[i].w && y >= b[i].y && y < b[i].y + b[i].h) return b[i].id;
     }
     if (screen == SCR_REMOTE && x >= LCD_X && x < LCD_X + LCD_W && y >= LCD_Y && y < LCD_Y + LCD_H) return B_SHOT;
+    if (screen == SCR_REMOTE && y < 28) return B_STATUS;
     if (screen == SCR_SCAN) {
         int count;
         fble_devices(&count);
@@ -353,7 +365,7 @@ static int16_t hit_test(int x, int y) {
 }
 
 static void redraw_button(int16_t id, bool down) {
-    if (id == B_SHOT) return;
+    if (id == B_SHOT || id == B_STATUS) return;
     if (screen == SCR_SCAN) {
         if (id == B_FORGET) draw_button(&forget_button, down);
         else if (id == B_GALLERY) draw_button(&scan_gallery_button, down);
@@ -381,9 +393,9 @@ static void send_key(int key, int type) {
     if (diag.n < (int)sizeof diag.seq - 1 && !(type == RPC_IN_REPEAT && diag.n && diag.seq[diag.n - 1] == 'r'))
         diag.seq[diag.n++] = letters[type];
     diag.last_id = command_id;
-    diag.until = now_ms() + 3000;
+    diag.until = settings.diag ? now_ms() + 3000 : 0;
     dirty_status = true;
-    printf("key %d type %d (cmd %lu)\n", key, type, (unsigned long)command_id);
+    if (settings.diag) printf("key %d type %d (cmd %lu)\n", key, type, (unsigned long)command_id);
     send_rpc(buf, rpc_encode_input(buf, command_id++, key, type));
 }
 
@@ -406,6 +418,7 @@ static void take_screenshot(void) {
     show_status(msg, !ok);
     printf("screenshot: %s\n", msg);
     if (ok) {
+        leds_flash(0xffffff, now_ms());
         buzzer_play(SND_SHUTTER);
         gfx_fill(LCD_X, LCD_Y, LCD_W, LCD_H, C_FG); // flash, redrawn by the tick
         flash_until = now_ms() + 80;
@@ -451,10 +464,10 @@ static void rec_stop(void) {
 
 // `now` is the tick's timestamp, the same one the long-press checks use.
 static void on_press(int16_t id, uint32_t now) {
-    if (settings.key_clicks && id != B_SHOT) buzzer_play(SND_CLICK);
-    if (id == B_SHOT) {
+    if (settings.key_clicks && id != B_SHOT && id != B_STATUS) buzzer_play(SND_CLICK);
+    if (id == B_SHOT || id == B_STATUS) {
         press_t0 = now;
-        shot_long = false;
+        shot_long = status_long = false;
     }
     if (id >= B_UP && id <= B_BACK) {
         send_key(id, RPC_IN_PRESS);
@@ -570,6 +583,15 @@ static void handle_touch(uint32_t now) {
     }
     touch_was_down = t.down;
 
+    if (pressed == B_STATUS && !status_long && ms_since(now, press_t0) >= DIAG_PRESS_MS) {
+        status_long = true;
+        settings.diag = !settings.diag;
+        settings_changed();
+        diag.until = 0;
+        show_status(settings.diag ? "diagnostic activé" : "diagnostic désactivé", false);
+        buzzer_play(SND_CLICK);
+    }
+
     if (pressed == B_SHOT && !shot_long && !gifrec_active()) {
         // Progress bar in the bottom bezel: fills up until the recording starts.
         uint32_t held = ms_since(now, press_t0);
@@ -674,6 +696,8 @@ static void on_state(fble_state_t st, const char *detail) {
         send_rpc(buf, rpc_encode_start_screen_stream(buf, stream_cmd_id));
         // Set our clock from the Flipper RTC (used for the screenshot names).
         send_rpc(buf, rpc_encode_get_datetime(buf, command_id++));
+        send_rpc(buf, rpc_encode_property_get(buf, command_id++, "power.charge"));
+        battery_asked = now_ms();
         break;
     }
     default:
@@ -681,6 +705,7 @@ static void on_state(fble_state_t st, const char *detail) {
     }
     if (st != FBLE_READY) {
         rpc_parser_reset();
+        battery_level = -1;
         if (gifrec_active()) {
             char msg[48];
             bool ok = gifrec_stop(now_ms(), msg, sizeof msg);
@@ -732,6 +757,25 @@ static void on_datetime(const rpc_datetime_t *d) {
     dirty_status = true;
 }
 
+static bool ends_with(const char *s, const char *suffix) {
+    size_t n = strlen(s), m = strlen(suffix);
+    return n >= m && strcmp(s + n - m, suffix) == 0;
+}
+
+// power.charge.level = "87", power.charge.state = charging / charged / discharging
+static void on_property(const char *key, const char *value) {
+    if (ends_with(key, "charge.level")) {
+        int v = 0;
+        for (const char *p = value; *p >= '0' && *p <= '9'; p++) v = v * 10 + (*p - '0');
+        if (v <= 100) battery_level = v;
+    } else if (ends_with(key, "charge.state")) {
+        battery_charging = strcmp(value, "charging") == 0;
+    } else {
+        return;
+    }
+    dirty_status = true;
+}
+
 static const fble_callbacks_t fble_cbs = {
     .on_state = on_state,
     .on_devices = on_devices,
@@ -741,6 +785,7 @@ static const rpc_callbacks_t rpc_cbs = {
     .on_frame = on_frame,
     .on_response = on_response,
     .on_datetime = on_datetime,
+    .on_property = on_property,
 };
 
 // --------------------------------------------------------------------- tick
@@ -752,7 +797,34 @@ static void tick(btstack_timer_source_t *ts) {
     if (ms_since(now, last_slow_tick) >= 100) {
         last_slow_tick = now;
         fble_tick(now);
+        if (fble_state() == FBLE_READY && ms_since(now, battery_asked) >= BATTERY_POLL_MS) {
+            uint8_t buf[RPC_MAX_ENCODED];
+            send_rpc(buf, rpc_encode_property_get(buf, command_id++, "power.charge"));
+            battery_asked = now;
+        }
     }
+
+    // The Finder ejected the card: it is ours again.
+    if (usbdisk_ejected_by_host()) {
+        usbdisk_take_back();
+        show_status("carte SD rendue au Presto", false);
+        buzzer_play(SND_REC_STOP);
+        if (screen == SCR_GALLERY) gallery_open();
+    }
+
+    // Status LEDs
+    leds_mode_t lm;
+    switch (fble_state()) {
+    case FBLE_SCANNING: lm = LEDS_SCANNING; break;
+    case FBLE_PASSKEY: lm = LEDS_PASSKEY; break;
+    case FBLE_READY: lm = LEDS_READY; break;
+    case FBLE_OFF: lm = LEDS_OFF; break;
+    default: lm = LEDS_CONNECTING; break;
+    }
+    if (gifrec_active()) lm = LEDS_RECORDING;
+    if (usbdisk_lent()) lm = LEDS_USB;
+    leds_set(lm);
+    leds_tick(now, (uint8_t)(settings.brightness * 255 / 10));
 
     if (dirty_full) redraw();
     if (screen == SCR_GALLERY) gallery_tick(now);

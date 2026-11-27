@@ -5,6 +5,7 @@
 
 #include "ms_since.h"
 #include "pico/time.h"
+#include "settings.h"
 
 // ---------------------------------------------------------------------------
 // Flipper "Serial" service (firmware targets/f7/ble_glue/services/
@@ -324,7 +325,7 @@ static void on_value(uint16_t value_handle, const uint8_t *v, uint16_t len) {
         if (cb && cb->on_rx) cb->on_rx(v, len);
     } else if (value_handle == ch_flow.value_handle) {
         if (len >= 4) credit = big_endian_read_32(v, 0);
-        printf("flow: credit %lu\n", (unsigned long)credit);
+        if (settings.diag) printf("flow: credit %lu\n", (unsigned long)credit);
         tx_pump();
     } else if (value_handle == ch_status.value_handle) {
         // Written little-endian by the firmware; any non-zero byte = active.

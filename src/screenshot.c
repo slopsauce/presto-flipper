@@ -7,6 +7,7 @@
 #include "ff.h"
 #include "flipper_frame.h"
 #include "png1.h"
+#include "usb_disk.h"
 
 #define ROOT "/FlipperScreens"
 
@@ -16,6 +17,7 @@ static FATFS fs;
 static bool mounted;
 
 static bool mount(void) {
+    if (usbdisk_lent()) return false; // the computer owns the card
     if (mounted) return true;
     mounted = f_mount(&fs, "", 1) == FR_OK;
     return mounted;
@@ -72,6 +74,10 @@ static bool make_path(char *path, size_t n, char *dir, size_t dn, const char *ex
 }
 
 bool capture_open(FIL *f, const char *ext, char *path, size_t pn, char *msg, size_t msg_len) {
+    if (usbdisk_lent()) { // never touch the card (nor reset its driver) while lent
+        snprintf(msg, msg_len, "carte SD prêtée à l'ordinateur");
+        return false;
+    }
     for (int attempt = 0; attempt < 2; attempt++) {
         if (mount()) {
             char dir[48];
@@ -82,6 +88,9 @@ bool capture_open(FIL *f, const char *ext, char *path, size_t pn, char *msg, siz
                 snprintf(msg, msg_len, "erreur SD (FatFs %d)", (int)r);
                 return false;
             }
+        } else if (usbdisk_lent()) {
+            snprintf(msg, msg_len, "carte SD prêtée à l'ordinateur");
+            return false;
         } else if (attempt) {
             snprintf(msg, msg_len, "pas de carte SD lisible");
             return false;
@@ -98,9 +107,17 @@ bool capture_write(const uint8_t *d, uint32_t len, void *ctx) {
 
 const char *capture_short_path(const char *path) { return path + sizeof ROOT; } // drop "/FlipperScreens/"
 
-void capture_failed(void) { unmount(); }
+void capture_failed(void) {
+    if (!usbdisk_lent()) unmount();
+}
+
+void capture_release(void) {
+    if (mounted) f_mount(NULL, "", 0);
+    mounted = false;
+}
 
 bool capture_mount(void) {
+    if (usbdisk_lent()) return false;
     if (mount()) return true;
     unmount();
     return mount();

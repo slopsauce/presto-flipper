@@ -34,6 +34,34 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
 6. **Vidéo** : un appui long (0,6 s) sur l'image démarre un enregistrement GIF, un toucher l'arrête.
 7. **Galerie** : bouton Galerie sur l'écran de scan, ou en bas de l'écran distant. On y revoit les captures et les vidéos de la carte.
 
+## Barre d'état et voyant
+
+- **Barre d'état** : heure, batterie du Flipper (`Bat 87%`, `+` en charge), luminosité.
+  - la batterie est lue par le RPC `property_get` avec la clé `power.charge`, à la connexion puis toutes les 30 s.
+- **LED** : les 7 SK6812 derrière l'écran (GPIO33, PIO `ws2812`) servent de voyant, avec une intensité qui suit la luminosité de l'écran.
+
+| État | Couleur |
+|---|---|
+| Recherche | bleu qui respire |
+| Connexion | bleu clignotant |
+| Code d'appairage | orange clignotant |
+| Connecté | vert fixe |
+| Enregistrement GIF | rouge pulsé |
+| Carte prêtée en USB | violet |
+| Capture | flash blanc |
+
+## Carte SD sur l'ordinateur (USB)
+
+- **Prêter la carte** : bouton USB de la galerie. Elle apparaît sur le Mac comme une clé « Presto microSD » (USB Mass Storage).
+- **Accès exclusif** : tant qu'elle est prêtée, le Presto n'y touche pas. Les captures sont refusées avec un message, et la galerie affiche un écran dédié.
+- **Rendre la carte** : l'éjecter dans le Finder, le Presto la reprend tout seul. On peut aussi la reprendre sans éjecter, après confirmation, au risque d'abîmer le système de fichiers si le Mac écrivait.
+- **Implémentation** :
+  - TinyUSB avec nos descripteurs (`usb_desc.c`) : CDC (console) + interface reset Raspberry Pi + MSC ;
+  - même VID/PID (2E8A:0009) et mêmes chaînes que le périphérique stdio du SDK, donc picotool, le reset à 1200 bauds et `sdxfer` le retrouvent ;
+  - `pico_stdio_usb` initialise toujours TinyUSB et appelle `tud_task()` en tâche de fond ;
+  - capacité lue dans le registre CSD de la carte (CMD9) ;
+  - lectures et écritures par blocs de 4 Ko (8 secteurs) en SPI à 12,5 MHz, donc quelques centaines de Ko/s au mieux.
+
 ## Captures d'écran
 
 | Situation | Fichier |
@@ -96,7 +124,9 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
 
 Le tactile est filtré (anti-rebond) : un contact est retenu après 20 ms, un relâchement après 40 ms. Une coupure isolée au milieu d'un appui est donc ignorée.
 
-**Diagnostic (version de test)** : après chaque touche, la barre d'état affiche pendant 3 s ce qui est parti vers le Flipper.
+**Diagnostic** (désactivé par défaut) : un appui long (0,8 s) sur la barre d'état de l'écran distant l'active ou le coupe. Le réglage est mémorisé.
+- Une fois activé, après chaque touche, la barre d'état affiche pendant 3 s ce qui est parti vers le Flipper, avec le MTU.
+- Les logs USB par touche et par crédit ne sortent qu'en mode diagnostic.
 - Exemple : `OK PSR ack 3/3 cr 958 q0 g3`.
 - Événements envoyés : P = Press, S = Short, L = Long, r = Repeat, R = Release.
 - `ack` : réponses OK du Flipper sur le nombre d'événements envoyés.
@@ -179,6 +209,8 @@ Par exemple, publier les appels à `furi_hal_speaker_start/stop` dans un message
 | `src/gifrec.c`, `src/gif1.c` | enregistrement GIF (rectangles modifiés, délais réels, limites) |
 | `src/gallery.c`, `src/imgread.c` | galerie : listes, visionneuse, lecteurs PNG/GIF en flux |
 | `src/ui_common.h` | palette, boutons et géométrie partagés entre `ui.c` et `gallery.c` |
+| `src/leds.c`, `src/ws2812.pio` | LED d'état |
+| `src/usb_desc.c`, `src/usb_disk.c`, `src/tusb_config.h` | USB composite, carte prêtée en mass storage |
 | `src/sd_spi.c` | disk I/O FatFs pour la microSD en SPI |
 | `src/clock.c` | horloge réglée depuis le Flipper |
 | `third_party/fatfs` | FatFs R0.16 p2 (licence ChaN, de type BSD) |

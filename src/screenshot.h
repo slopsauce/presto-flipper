@@ -19,6 +19,7 @@ bool capture_write(const uint8_t *data, uint32_t len, void *fil); // for png1/gi
 const char *capture_short_path(const char *path);
 void capture_failed(void); // forces a remount next time
 bool capture_mount(void);  // for readers (gallery); retries once
+void capture_release(void); // unmount (card lent over USB, or taken back)
 #define CAPTURE_ROOT "/FlipperScreens"
 
 // msg receives the saved path or an error, for the status bar.
