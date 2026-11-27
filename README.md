@@ -210,10 +210,12 @@ Par exemple, publier les appels à `furi_hal_speaker_start/stop` dans un message
 | `src/screenshot.c`, `src/png1.c` | PNG 1 bit sans allocation, arborescence datée |
 | `src/gifrec.c`, `src/gif1.c` | enregistrement GIF (rectangles modifiés, délais réels, limites) |
 | `src/gallery.c`, `src/imgread.c` | galerie : listes, visionneuse, lecteurs PNG/GIF en flux |
-| `src/ui_common.h` | palette, boutons et géométrie partagés entre `ui.c` et `gallery.c` |
+| `src/ui_common.h`, `src/ui_common.c` | palette, géométrie et widgets partagés entre `ui.c` et `gallery.c` : boutons, lignes de liste, blit agrandi sans déchirure |
+| `src/util.h` | échéances en ms sans débordement, confirmation en deux touchers, types `pixel_fn_t` / `write_fn_t` |
+| `src/flipper_frame.h` | trame du Flipper : pixel logique selon l'orientation, taille, source agrandie |
 | `src/leds.c`, `src/ws2812.pio` | LED d'état |
 | `src/usb_desc.c`, `src/usb_disk.c`, `src/tusb_config.h` | USB composite, carte prêtée en mass storage |
-| `src/sd_spi.c` | disk I/O FatFs pour la microSD en SPI |
+| `src/sd_spi.c`, `src/sd_spi.h` | disk I/O FatFs pour la microSD en SPI |
 | `src/clock.c` | horloge réglée depuis le Flipper |
 | `third_party/fatfs` | FatFs R0.16 p2 (licence ChaN, de type BSD) |
 | `src/touch.c`, `src/buzzer.c`, `src/settings.c` (TLV BTstack) | |

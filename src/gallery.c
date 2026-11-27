@@ -259,18 +259,18 @@ static void draw_info(void) {
     if (w) gfx_text(x, ty, s, 1, C_DIM, C_BG);
 }
 
+// Lecture/Pause and Début exist only for a GIF that opened.
+static bool gif_controls(void) { return is_gif && view_ok; }
+
 static void draw_view_button(const button_t *b) {
     button_t t = *b;
     bool down = pressed == b->id;
-    if (b->id == G_PLAY) {
-        if (!is_gif || !view_ok) { // nothing to play: empty slot
-            gfx_fill(b->x, b->y, b->w, b->h, C_BG);
-            return;
-        }
-        t.label = playing ? "Pause" : "Lecture";
-    } else if (b->id == G_RESTART && (!is_gif || !view_ok)) {
+    if ((b->id == G_PLAY || b->id == G_RESTART) && !gif_controls()) { // nothing to play: empty slot
         gfx_fill(b->x, b->y, b->w, b->h, C_BG);
         return;
+    }
+    if (b->id == G_PLAY) {
+        t.label = playing ? "Pause" : "Lecture";
     } else if (b->id == G_DELETE) {
         bool confirm = confirm_until != 0;
         t.label = confirm ? "Confirmer ?" : "Supprimer";
@@ -421,7 +421,7 @@ static int16_t hit(int x, int y) {
         for (int i = 0; i < N_VIEW; i++)
             if (button_hit(&view_btns[i], x, y)) {
                 int id = view_btns[i].id;
-                if ((id == G_PLAY || id == G_RESTART) && (!is_gif || !view_ok)) return G_NONE;
+                if ((id == G_PLAY || id == G_RESTART) && !gif_controls()) return G_NONE;
                 return (int16_t)id;
             }
         return G_NONE;

@@ -30,19 +30,24 @@ static uint8_t *put_varint(uint8_t *p, uint32_t v) {
 
 static uint8_t *put_tag(uint8_t *p, uint32_t field, uint32_t wt) { return put_varint(p, (field << 3) | wt); }
 
+static uint8_t *put_varint_field(uint8_t *p, uint32_t field, uint32_t v) {
+    return put_varint(put_tag(p, field, WT_VARINT), v);
+}
+
+// Length-delimited field (string, bytes, submessage).
+static uint8_t *put_len_field(uint8_t *p, uint32_t field, const void *data, size_t n) {
+    p = put_varint(put_tag(p, field, WT_LEN), (uint32_t)n);
+    if (n) memcpy(p, data, n);
+    return p + n;
+}
+
 // Wraps body (already encoded at body[0..n)) into a delimited PB_Main with
 // command_id, content = `field` (length-delimited submessage).
 static size_t finish(uint8_t *out, uint32_t command_id, uint32_t field, const uint8_t *sub, size_t sub_len) {
     uint8_t body[RPC_MAX_ENCODED];
     uint8_t *p = body;
-    if (command_id) {
-        p = put_tag(p, F_COMMAND_ID, WT_VARINT);
-        p = put_varint(p, command_id);
-    }
-    p = put_tag(p, field, WT_LEN);
-    p = put_varint(p, (uint32_t)sub_len);
-    memcpy(p, sub, sub_len);
-    p += sub_len;
+    if (command_id) p = put_varint_field(p, F_COMMAND_ID, command_id);
+    p = put_len_field(p, field, sub, sub_len);
     size_t body_len = (size_t)(p - body);
     uint8_t *o = put_varint(out, (uint32_t)body_len);
     memcpy(o, body, body_len);
@@ -59,10 +64,7 @@ size_t rpc_encode_property_get(uint8_t *out, uint32_t id, const char *key) {
     uint8_t sub[24], *p = sub;
     size_t n = strlen(key);
     if (n > sizeof sub - 2) n = sizeof sub - 2;
-    p = put_tag(p, 1, WT_LEN);
-    p = put_varint(p, (uint32_t)n);
-    memcpy(p, key, n);
-    p += n;
+    p = put_len_field(p, 1, key, n);
     return finish(out, id, F_PROPERTY_GET_REQUEST, sub, (size_t)(p - sub));
 }
 
@@ -73,10 +75,8 @@ size_t rpc_encode_ping(uint8_t *out, uint32_t id) {
 
 size_t rpc_encode_input(uint8_t *out, uint32_t id, int key, int type) {
     uint8_t sub[8], *p = sub;
-    p = put_tag(p, 1, WT_VARINT);
-    p = put_varint(p, (uint32_t)key);
-    p = put_tag(p, 2, WT_VARINT);
-    p = put_varint(p, (uint32_t)type);
+    p = put_varint_field(p, 1, (uint32_t)key);
+    p = put_varint_field(p, 2, (uint32_t)type);
     return finish(out, id, F_GUI_SEND_INPUT_EVENT, sub, (size_t)(p - sub));
 }
 
