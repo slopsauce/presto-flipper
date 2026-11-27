@@ -108,7 +108,8 @@ static void load_list(void) {
         bool is_dir = fi.fattrib & AM_DIR;
         if (level == LV_FOLDERS ? !is_dir : (is_dir || !(ends_with_ci(fi.fname, ".png") || is_gif_name(fi.fname))))
             continue;
-        if (strlen(fi.fname) >= NAME_LEN) continue;
+        size_t len = strlen(fi.fname);
+        if (len >= NAME_LEN) continue;
         if (count == MAX_ENTRIES) {
             truncated = true;
             break;
@@ -120,7 +121,7 @@ static void load_list(void) {
             sizes[i] = sizes[i - 1];
             i--;
         }
-        snprintf(names[i], NAME_LEN, "%s", fi.fname);
+        memcpy(names[i], fi.fname, len + 1); // len < NAME_LEN, checked above
         sizes[i] = (uint32_t)fi.fsize;
     }
     f_closedir(&dir);
@@ -174,7 +175,7 @@ static void draw_list_screen(void) {
 static void draw_usb_stats(void) {
     uint32_t mb, rd, wr, err, hit;
     usbdisk_stats(&mb, &rd, &wr, &err, &hit);
-    char s[64];
+    char s[112];
     snprintf(s, sizeof s, "%lu Mo  lus %lu Ko (anticipés %lu%%)  écrits %lu Ko  err %lu", (unsigned long)mb,
              (unsigned long)rd, (unsigned long)hit, (unsigned long)wr, (unsigned long)err);
     gfx_fill(0, 286, DISP_W, 20, C_BG);
@@ -235,7 +236,7 @@ static void draw_image(void) {
 }
 
 static void draw_info(void) {
-    char s[64] = "", t[16], total[24] = "";
+    char s[96] = "", t[16], total[24] = ""; // worst case 74 bytes
     if (view_ok && is_gif) {
         fmt_seconds(t, sizeof t, gif_cs);
         if (gif_total_cs) {
