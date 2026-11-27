@@ -34,9 +34,12 @@ int main(void) {
     // find the gif row: newest first -> 23-59-59, 23-59-58, 02-00-18.. , 01-30-00 is 12th, 00-00-00 13th
     tap(150, 430, 1500); tap(150, 430, 1550);                 // to page 3 (rows 13..)
     dump("5_page3.ppm");
-    tap(100, 60 + 10, 1600); dump("6_view_compressed.ppm");   // first row on page 3
-    tap(60, 290, 1700); dump("7_view_gif.ppm");               // Préc. -> the GIF
-    uint32_t t = 1700; for (int i = 0; i < 60; i++) { t += 70; gallery_tick(t); } dump("8_gif_playing.ppm");
+    tap(100, 60 + 10, 1600); dump("6_view_gif.ppm");          // first row on page 3: 01-30-00.gif
+    uint32_t t = 1600; for (int i = 0; i < 4; i++) { t += 70; gallery_tick(t); } dump("7_gif_playing.ppm");
+    tap(200, 290, t + 10); dump("7b_gif_paused.ppm");          // Pause (middle button)
+    tap(80, 380, t + 20); dump("7c_gif_restart.ppm");         // Début
+    tap(350, 290, t + 30); dump("8_view_compressed.ppm");     // Suiv. -> 00-00-00.png (refused)
+    t += 30;
     gallery_touch(true, 200, 430, t + 100); dump("9_back_pressed.ppm"); gallery_touch(false, 200, 430, t + 150);
     dump("10_list_after_back.ppm");
     tap(70, 430, t + 200); tap(70, 430, t + 250);              // page up x2 -> page 1
