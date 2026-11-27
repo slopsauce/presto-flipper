@@ -2,17 +2,22 @@
 
 #include "hardware/gpio.h"
 #include "hardware/i2c.h"
+#include "pico/stdlib.h"
 
-#define TOUCH_I2C i2c1
-#define TOUCH_SDA 30
-#define TOUCH_SCL 31
-#define TOUCH_INT 32
+#define TOUCH_I2C I2C_INSTANCE(PRESTO_TOUCH_I2C)
+#define TOUCH_SDA PRESTO_TOUCH_SDA_PIN
+#define TOUCH_SCL PRESTO_TOUCH_SCL_PIN
+#define TOUCH_INT PRESTO_TOUCH_INT_PIN
+#define TOUCH_RESET PRESTO_TOUCH_RESET_PIN
 #define TOUCH_ADDR 0x48
 
 static touch_point_t last;
 static int errors;
 
 void touch_init(void) {
+    gpio_init(TOUCH_RESET); // keep the FT6236 out of reset
+    gpio_set_dir(TOUCH_RESET, GPIO_OUT);
+    gpio_put(TOUCH_RESET, 1);
     i2c_init(TOUCH_I2C, 400 * 1000);
     gpio_set_function(TOUCH_SDA, GPIO_FUNC_I2C);
     gpio_set_function(TOUCH_SCL, GPIO_FUNC_I2C);

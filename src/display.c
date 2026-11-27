@@ -27,19 +27,23 @@
 #include "st7701_parallel.pio.h"
 #include "st7701_timing.pio.h"
 
-// Presto wiring (pimoroni/presto modules/c/presto/presto.h)
-#define PIN_D0 1 // D0..D17 = GPIO1..18
-#define PIN_HSYNC 19
-#define PIN_VSYNC 20
-#define PIN_DE 21
-#define PIN_DOTCLK 22
-#define PIN_LCD_CLK 26
-#define PIN_LCD_DAT 27
-#define PIN_LCD_CS 28
-#define PIN_BACKLIGHT 45 // CTRL of the AP3031 LED boost converter
+// Presto wiring, from the SDK board header (boards/pimoroni_presto.h)
+#define PIN_D0 PRESTO_LCD_D0_PIN // D0..D17 consecutive
+#define PIN_HSYNC PRESTO_LCD_HSYNC_PIN
+#define PIN_VSYNC PRESTO_LCD_VSYNC_PIN
+#define PIN_DE PRESTO_LCD_DE_PIN
+#define PIN_DOTCLK PRESTO_LCD_DOT_CLK_PIN
+#define PIN_LCD_CLK PRESTO_LCD_CLK_PIN
+#define PIN_LCD_DAT PRESTO_LCD_DAT_PIN
+#define PIN_LCD_CS PRESTO_LCD_CS_PIN
+#define PIN_LCD_RESET PRESTO_LCD_RESET_PIN
+#define PIN_BACKLIGHT PRESTO_BACKLIGHT_PIN // CTRL of the AP3031 LED boost converter
+#define LCD_SPI SPI_INSTANCE(PRESTO_LCD_SPI)
+_Static_assert(PRESTO_LCD_D17_PIN == PRESTO_LCD_D0_PIN + 17, "LCD data pins must be consecutive");
+_Static_assert(PRESTO_LCD_HSYNC_PIN + 3 == PRESTO_LCD_DOT_CLK_PIN, "HSYNC, VSYNC, DE, DOTCLK must be consecutive");
 
 #define SPI_BAUD 8000000
-#define BACKLIGHT_PWM_TOP 6200 // 200 MHz / 6201 = 32 kHz PWM
+#define BACKLIGHT_PWM_TOP 6200 // 150 MHz / 6201 = 24 kHz PWM
 
 #define TIMING_V_PULSE 8
 #define TIMING_V_BACK (5 + TIMING_V_PULSE)
@@ -138,10 +142,10 @@ static void lcd_command(uint8_t cmd, size_t len, const char *data) {
     uint16_t buf[20];
     gpio_put(PIN_LCD_CS, 0);
     uint16_t c = cmd; // 9th bit (D/CX) = 0: command
-    spi_write16_blocking(spi1, &c, 1);
+    spi_write16_blocking(LCD_SPI, &c, 1);
     if (data) {
         for (size_t i = 0; i < len; i++) buf[i] = 0x100 | (uint8_t)data[i];
-        spi_write16_blocking(spi1, buf, len);
+        spi_write16_blocking(LCD_SPI, buf, len);
     }
     gpio_put(PIN_LCD_CS, 1);
 }
@@ -157,6 +161,15 @@ static void panel_init(void) {
     pwm_init(pwm_gpio_to_slice_num(PIN_BACKLIGHT), &cfg, true);
     gpio_set_function(PIN_BACKLIGHT, GPIO_FUNC_PWM);
     display_set_backlight(0);
+
+    // Hardware reset (the Pimoroni driver leaves it to the pull-up; the SDK
+    // board header exposes the pin, so pulse it: >= 10 us low, 120 ms wait).
+    gpio_init(PIN_LCD_RESET);
+    gpio_set_dir(PIN_LCD_RESET, GPIO_OUT);
+    gpio_put(PIN_LCD_RESET, 0);
+    sleep_ms(1);
+    gpio_put(PIN_LCD_RESET, 1);
+    sleep_ms(120);
 
     lcd_command(0x01, 0, NULL); // SWRESET
     sleep_ms(150);
@@ -223,13 +236,13 @@ static void scanout_init(void) {
     parallel_offset = pio_add_program(st_pio, &st7701_parallel_18bpp_program);
     palette_offset = pio_add_program(st_pio, &st7701_palette_program);
 
-    spi_init(spi1, SPI_BAUD);
+    spi_init(LCD_SPI, SPI_BAUD);
     gpio_init(PIN_LCD_CS);
     gpio_set_dir(PIN_LCD_CS, GPIO_OUT);
     gpio_put(PIN_LCD_CS, 1);
     gpio_set_function(PIN_LCD_DAT, GPIO_FUNC_SPI);
     gpio_set_function(PIN_LCD_CLK, GPIO_FUNC_SPI);
-    spi_set_format(spi1, 9, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
+    spi_set_format(LCD_SPI, 9, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
 
     pio_gpio_init(st_pio, PIN_HSYNC);
     pio_gpio_init(st_pio, PIN_VSYNC);

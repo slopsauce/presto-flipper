@@ -11,7 +11,7 @@ Jamais lancé sur la carte.**
 ## Build
 
 ```sh
-export PICO_SDK_PATH=~/pico-sdk          # testé avec pico-sdk 2.2.0
+export PICO_SDK_PATH=~/pico-sdk          # pico-sdk >= 2.3.0 (testé : 2.3.1, BTstack v1.8.2)
 git -C $PICO_SDK_PATH submodule update --init lib/btstack lib/cyw43-driver lib/tinyusb
 cmake -B build && cmake --build build -j
 # build/presto_flipper.uf2 -> Presto en mode BOOTSEL
@@ -74,19 +74,23 @@ Par exemple, publier les appels à `furi_hal_speaker_start/stop` dans un message
 | Rétroéclairage | GPIO45 en PWM à 32 kHz (wrap 6200) sur CTRL de l'AP3031, même courbe que Pimoroni |
 | Tactile | FT6236 en I2C1 (SDA 30, SCL 31), adresse 0x48, INT sur GPIO32 |
 | Buzzer | GPIO43 en PWM |
-| CYW43 | broches de `boards/pimoroni_presto.h` (copié de pimoroni/presto, ajout de `PICO_RP2350A 0` et `PICO_CYW43_SUPPORTED`) |
+| CYW43 | broches définies par le header de carte |
+| Resets | écran GPIO44 (impulsion au démarrage), tactile GPIO42 (maintenu haut) |
 
-- Horloge à 200 MHz : c'est la valeur par défaut du header de carte Pimoroni, pas un overclock ajouté ici.
+- Les broches viennent de `pimoroni_presto.h`, le header de carte **fourni par le pico-sdk depuis la 2.3.0** (macros `PRESTO_*`).
+- **Horloge à 150 MHz** : c'est la valeur nominale du RP2350 et le défaut de ce header.
+  Le header de Pimoroni pour MicroPython, lui, fixe 200 MHz.
 
 ### Choix d'affichage
 
 - **Palette 8 bits en 480×480**. Le framebuffer de 230 Ko tient en SRAM, sans PSRAM.
   C'est le chemin P8 du driver Pimoroni porté en C (`display.c`).
-- Le rafraîchissement est d'environ 47 Hz (horloge PIO /8 imposée par le décodage palette).
+- Le rafraîchissement est d'environ 35 Hz à 150 MHz : le décodage palette impose une horloge PIO divisée par 8. Il serait d'environ 47 Hz à 200 MHz.
+  C'est largement suffisant pour l'écran du Flipper, qui envoie peu de trames.
 - **Le cœur 1 n'exécute que du code en RAM** après l'init : les deux ISR PIO et une boucle `wfe`.
   Le désassemblage le confirme : aucun appel hors RAM.
   D'où `PICO_FLASH_ASSUME_CORE1_SAFE=1`, et pas de multicore lockout.
-  La gestion du lockout de Pimoroni utilise des valeurs magiques que le pico-sdk 2.2 n'emploie plus.
+  La gestion du lockout de Pimoroni utilise des valeurs magiques que le pico-sdk 2.2 et suivants n'emploient plus.
 - BTstack et l'interface tournent dans le contexte async (`pico_cyw43_arch_none`), avec un timer de 10 ms.
 
 ## Fichiers

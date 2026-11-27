@@ -4,8 +4,6 @@
 #define BTSTACK_CONFIG_H
 
 #define ENABLE_LE_CENTRAL
-// Not used, but this BTstack (v1.6.2) does not build hci.c as central-only.
-#define ENABLE_LE_PERIPHERAL
 #define ENABLE_LE_SECURE_CONNECTIONS
 #define ENABLE_MICRO_ECC_FOR_LE_SECURE_CONNECTIONS
 #define ENABLE_SOFTWARE_AES128

@@ -1,12 +1,13 @@
 cmake_minimum_required(VERSION 3.13)
 
-# Pimoroni Presto (RP2350B + RM2/CYW43439). Board header copied from
-# github.com/pimoroni/presto (boards/presto/presto.h).
+# Pimoroni Presto (RP2350B + RM2/CYW43439): board header shipped with
+# pico-sdk >= 2.3.0 (src/boards/include/boards/pimoroni_presto.h).
 set(PICO_BOARD pimoroni_presto)
-set(PICO_BOARD_HEADER_DIRS ${CMAKE_CURRENT_LIST_DIR}/boards)
-set(PICO_PLATFORM rp2350)
 
 include(pico_sdk_import.cmake)
+if(PICO_SDK_VERSION_STRING VERSION_LESS "2.3.0")
+  message(FATAL_ERROR "pico-sdk >= 2.3.0 required (pimoroni_presto board), found ${PICO_SDK_VERSION_STRING}")
+endif()
 
 project(presto_flipper C CXX ASM)
 set(CMAKE_C_STANDARD 11)

@@ -3,9 +3,10 @@
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
+#include "pico/stdlib.h"
 #include "pico/time.h"
 
-#define PIN_BUZZER 43
+#define PIN_BUZZER PRESTO_BUZZER_PIN
 
 static uint slice, chan;
 static uint8_t volume = 50;
