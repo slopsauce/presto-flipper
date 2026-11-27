@@ -1,7 +1,10 @@
 # Third-party notices
 
-The firmware code is under the MIT licence (see `LICENSE`). Some files come
-from, or are derived from, other projects and keep their licence:
+The firmware code is under GPL-3.0-or-later (see `LICENSE` and
+`LICENSE-EXCEPTION.md`). Some files come from, or are derived from, other
+projects and keep their licence. The code ones (MIT, BSD) are GPL-compatible;
+the font data (CC BY-SA 3.0) is covered by the permission in
+`LICENSE-EXCEPTION.md`:
 
 | Files | Origin | Licence |
 |---|---|---|
@@ -13,7 +16,9 @@ from, or are derived from, other projects and keep their licence:
 Not in this repository, but linked into the firmware by the pico-sdk: pico-sdk
 (BSD-3-Clause), TinyUSB (MIT), cyw43-driver and BTstack, under their own
 licences (see `lib/cyw43-driver/LICENSE` and `lib/btstack/LICENSE` in the
-pico-sdk). Anyone distributing a built `.uf2` must follow those terms.
+pico-sdk). BTstack and the cyw43-driver forbid commercial use, which the GPL
+does not allow on its own: `LICENSE-EXCEPTION.md` grants the permission to
+combine them. Anyone distributing a built `.uf2` must follow their terms.
 
 The Flipper Zero RPC and BLE serial protocol are implemented from scratch
 (`src/rpc.c`, `src/flipper_ble.c`), from reading the public

@@ -292,8 +292,13 @@ nothing. See `tests/README.md`.
 
 ## Licence
 
-The code is under the MIT licence (`LICENSE`). The display driver ported from
-Pimoroni (MIT), the ws2812 PIO program (BSD-3-Clause), FatFs and the Flipper
-fonts (X11, CC BY-SA 3.0) keep their own licences: see `THIRD_PARTY_NOTICES.md`.
+GPL-3.0-or-later (`LICENSE`), with an additional permission to link with
+BTstack and the cyw43-driver, whose non-commercial licences are not
+GPL-compatible (`LICENSE-EXCEPTION.md`). The display driver ported from Pimoroni
+(MIT), the ws2812 PIO program (BSD-3-Clause), FatFs and the Flipper fonts (X11,
+CC BY-SA 3.0) keep their own licences: see `THIRD_PARTY_NOTICES.md`.
+
+Versions published before 27 Nov 2026 (up to commit `81229fd`) were under the
+MIT licence.
 
 Independent project, not affiliated with Flipper Devices, Pimoroni or Raspberry Pi.
