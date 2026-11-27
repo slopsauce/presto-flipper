@@ -18,6 +18,8 @@ bool capture_open(FIL *f, const char *ext, char *path, size_t path_len, char *ms
 bool capture_write(const uint8_t *data, uint32_t len, void *fil); // for png1/gif1
 const char *capture_short_path(const char *path);
 void capture_failed(void); // forces a remount next time
+bool capture_mount(void);  // for readers (gallery); retries once
+#define CAPTURE_ROOT "/FlipperScreens"
 
 // msg receives the saved path or an error, for the status bar.
 bool screenshot_save(const uint8_t *frame, int orientation, char *msg, size_t msg_len);

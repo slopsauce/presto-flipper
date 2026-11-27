@@ -100,6 +100,12 @@ const char *capture_short_path(const char *path) { return path + sizeof ROOT; } 
 
 void capture_failed(void) { unmount(); }
 
+bool capture_mount(void) {
+    if (mount()) return true;
+    unmount();
+    return mount();
+}
+
 bool screenshot_save(const uint8_t *frame, int orientation, char *msg, size_t msg_len) {
     char path[80];
     FIL f;

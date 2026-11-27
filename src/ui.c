@@ -19,11 +19,10 @@
 #include "screenshot.h"
 #include "settings.h"
 #include "touch.h"
+#include "gallery.h"
+#include "ui_common.h"
 
 // ------------------------------------------------------------------ palette
-enum {
-    C_BG, C_FG, C_DIM, C_PANEL, C_BTN, C_BTN_HI, C_ACCENT, C_LCD_OFF, C_LCD_ON, C_RED, C_GREEN, C_BEZEL,
-};
 static const uint32_t PALETTE[] = {
     [C_BG] = 0x0d1014, [C_FG] = 0xeceff1, [C_DIM] = 0x7d8790, [C_PANEL] = 0x1b2128,
     [C_BTN] = 0x262d36, [C_BTN_HI] = 0xff8200, [C_ACCENT] = 0xff8200, [C_LCD_OFF] = FLIPPER_LCD_OFF_RGB,
@@ -37,30 +36,19 @@ typedef enum {
     B_UP = RPC_KEY_UP, B_DOWN = RPC_KEY_DOWN, B_RIGHT = RPC_KEY_RIGHT, B_LEFT = RPC_KEY_LEFT,
     B_OK = RPC_KEY_OK, B_BACK = RPC_KEY_BACK,
     B_BRI_DN = 10, B_BRI_UP, B_ALERT, B_CLICK, B_DISC,
-    B_FORGET = 20, B_CANCEL, B_SHOT,
+    B_FORGET = 20, B_CANCEL, B_SHOT, B_GALLERY,
     B_DIGIT0 = 30, // .. B_DIGIT0 + 9
     B_DEL = 40, B_ENTER,
     B_DEV0 = 50, // .. B_DEV0 + FBLE_MAX_DEVICES - 1
 } btn_id_t;
-
-typedef struct {
-    int16_t x, y, w, h;
-    int16_t id;
-    const char *label;
-} button_t;
-
-#define LCD_X 48
-#define LCD_Y 34
-#define LCD_W 384
-#define LCD_H 192
 
 static const button_t remote_buttons[] = {
     {88, 242, 72, 72, B_UP, NULL},     {12, 318, 72, 72, B_LEFT, NULL},
     {88, 318, 72, 72, B_OK, NULL},     {164, 318, 72, 72, B_RIGHT, NULL},
     {88, 394, 72, 72, B_DOWN, NULL},   {256, 318, 214, 72, B_BACK, "RETOUR"},
     {256, 242, 66, 60, B_BRI_DN, "-"}, {330, 242, 66, 60, B_BRI_UP, "+"},
-    {404, 242, 66, 60, B_ALERT, "BIP"}, {256, 398, 104, 68, B_CLICK, NULL},
-    {366, 398, 104, 68, B_DISC, "Déco."},
+    {404, 242, 66, 60, B_ALERT, "BIP"}, {256, 398, 66, 68, B_CLICK, "Clic"},
+    {330, 398, 66, 68, B_GALLERY, "Galerie"}, {404, 398, 66, 68, B_DISC, "Déco."},
 };
 #define N_REMOTE (int)(sizeof remote_buttons / sizeof remote_buttons[0])
 
@@ -75,13 +63,14 @@ static const button_t keypad_buttons[] = {
 
 static const button_t busy_buttons[] = {{140, 380, 200, 64, B_CANCEL, "Annuler"}};
 static const button_t forget_button = {16, 410, 260, 56, B_FORGET, "Oublier l'appairage"};
+static const button_t scan_gallery_button = {290, 410, 174, 56, B_GALLERY, "Galerie"};
 
 #define LIST_Y 96
 #define ROW_H 62
 #define LIST_ROWS 4 // rows 96..344; error line at 360, button at 410
 
 // ------------------------------------------------------------------- state
-typedef enum { SCR_SCAN, SCR_BUSY, SCR_PASSKEY, SCR_REMOTE } screen_t;
+typedef enum { SCR_SCAN, SCR_BUSY, SCR_PASSKEY, SCR_REMOTE, SCR_GALLERY } screen_t;
 
 static screen_t screen = SCR_SCAN;
 static bool dirty_full = true, dirty_list, dirty_status;
@@ -125,6 +114,7 @@ static const note_t SND_REC_STOP[] = {{1320, 60}, {0, 30}, {880, 90}, {0, 0}};
 static const note_t SND_SHUTTER[] = {{2400, 12}, {0, 25}, {1400, 30}, {0, 0}};
 
 static uint32_t now_ms(void) { return btstack_run_loop_get_time_ms(); }
+static void set_screen(screen_t s);
 
 // ------------------------------------------------------------------ drawing
 
@@ -141,27 +131,29 @@ static void draw_triangle(int cx, int cy, int size, int dir, uint8_t c) {
     }
 }
 
-static void draw_button(const button_t *b, bool down) {
+void ui_draw_button_colored(const button_t *b, bool down, uint8_t fg_up) {
     uint8_t bg = down ? C_BTN_HI : C_BTN;
-    uint8_t fg = down ? C_BG : C_FG;
+    uint8_t fg = down ? C_BG : fg_up;
     gfx_fill(b->x, b->y, b->w, b->h, bg);
     gfx_frame(b->x, b->y, b->w, b->h, 2, down ? C_BTN_HI : C_BEZEL);
     int cx = b->x + b->w / 2, cy = b->y + b->h / 2;
-    char tmp[16];
-    const char *label = b->label;
-    if (b->id == B_CLICK) {
-        snprintf(tmp, sizeof tmp, settings.key_clicks ? "Clic:oui" : "Clic:non");
-        label = tmp;
-    }
     if (b->id <= B_LEFT && b->id >= B_UP) {
         draw_triangle(cx, cy, 22, b->id, fg);
     } else if (b->id == B_OK) {
         gfx_fill(cx - 14, cy - 14, 28, 28, fg);
         gfx_fill(cx - 10, cy - 10, 20, 20, bg);
-    } else if (label) {
-        int scale = (gfx_text_width(label, 2) <= b->w - 8) ? 2 : 1;
-        gfx_text_centered(b->x, cy - 8 * scale, b->w, label, scale, fg, -1);
+    } else if (b->label) {
+        int scale = (gfx_text_width(b->label, 2) <= b->w - 8) ? 2 : 1;
+        gfx_text_centered(b->x, cy - 8 * scale, b->w, b->label, scale, fg, -1);
     }
+}
+
+void ui_draw_button(const button_t *b, bool down) { ui_draw_button_colored(b, down, C_FG); }
+
+static void draw_button(const button_t *b, bool down) {
+    // "Clic": orange when the key clicks are on, grey when off
+    if (b->id == B_CLICK) ui_draw_button_colored(b, down, settings.key_clicks ? C_ACCENT : C_DIM);
+    else ui_draw_button(b, down);
 }
 
 static void draw_status_bar(void) {
@@ -257,6 +249,7 @@ static void draw_scan(void) {
     draw_list();
     if (last_error[0]) gfx_text_centered(0, 364, DISP_W, last_error, 1, C_RED, -1);
     if (fble_has_bond()) draw_button(&forget_button, pressed == B_FORGET);
+    draw_button(&scan_gallery_button, pressed == B_GALLERY);
 }
 
 static void draw_busy(void) {
@@ -293,6 +286,7 @@ static void redraw(void) {
     case SCR_BUSY: draw_busy(); break;
     case SCR_PASSKEY: draw_passkey(); break;
     case SCR_REMOTE: draw_remote(); break;
+    case SCR_GALLERY: gallery_redraw(); break;
     }
     dirty_full = dirty_list = dirty_status = false;
 }
@@ -322,8 +316,8 @@ static int16_t hit_test(int x, int y) {
             int ry = LIST_Y + i * ROW_H;
             if (y >= ry && y < ry + ROW_H - 6 && x >= 16 && x < DISP_W - 16) return B_DEV0 + i;
         }
-        const button_t *f = &forget_button;
-        if (fble_has_bond() && x >= f->x && x < f->x + f->w && y >= f->y && y < f->y + f->h) return B_FORGET;
+        if (fble_has_bond() && button_hit(&forget_button, x, y)) return B_FORGET;
+        if (button_hit(&scan_gallery_button, x, y)) return B_GALLERY;
     }
     return B_NONE;
 }
@@ -332,6 +326,7 @@ static void redraw_button(int16_t id, bool down) {
     if (id == B_SHOT) return;
     if (screen == SCR_SCAN) {
         if (id == B_FORGET) draw_button(&forget_button, down);
+        else if (id == B_GALLERY) draw_button(&scan_gallery_button, down);
         else dirty_list = true;
         return;
     }
@@ -460,6 +455,15 @@ static void on_release(int16_t id) {
     case B_CANCEL:
         fble_disconnect(false);
         break;
+    case B_GALLERY:
+        if (gifrec_active()) {
+            show_status("arrête d'abord l'enregistrement", true);
+            buzzer_play(SND_ERROR);
+            break;
+        }
+        set_screen(SCR_GALLERY);
+        gallery_open();
+        break;
     case B_SHOT: // tap: photo, or stop the recording; long press handled in handle_touch
         if (shot_long) break;
         if (gifrec_active()) rec_stop();
@@ -491,9 +495,21 @@ static void on_release(int16_t id) {
     }
 }
 
+static void leave_gallery(void);
+
 static void handle_touch(uint32_t now) {
     touch_point_t t;
     touch_poll(&t);
+    if (screen == SCR_GALLERY) {
+        bool stay = true;
+        if (t.down != touch_was_down) {
+            if (t.down && settings.key_clicks) buzzer_play(SND_CLICK);
+            stay = gallery_touch(t.down, t.x, t.y, now);
+        }
+        touch_was_down = t.down;
+        if (!stay) leave_gallery();
+        return;
+    }
     if (t.down && !touch_was_down) {
         pressed = hit_test(t.x, t.y);
         if (pressed != B_NONE) {
@@ -535,6 +551,35 @@ static void set_screen(screen_t s) {
     dirty_full = true;
 }
 
+// Back from the gallery to whatever the BLE state calls for.
+static void leave_gallery(void) {
+    gallery_close();
+    switch (fble_state()) {
+    case FBLE_READY:
+        set_screen(SCR_REMOTE);
+        drawn_orientation = -1;
+        frame_pending = stream_started; // repaint the last frame
+        break;
+    case FBLE_PASSKEY: set_screen(SCR_PASSKEY); break;
+    case FBLE_CONNECTING:
+    case FBLE_SECURING:
+    case FBLE_DISCOVERING:
+    case FBLE_WAIT_RPC: set_screen(SCR_BUSY); break;
+    default: set_screen(SCR_SCAN); break;
+    }
+}
+
+// Screen change requested by the BLE state. The gallery is left alone (it
+// picks the right screen when the user exits), except for the passkey which
+// needs the user now.
+static void goto_screen(screen_t s) {
+    if (screen == SCR_GALLERY) {
+        if (s != SCR_PASSKEY) return;
+        gallery_close();
+    }
+    set_screen(s);
+}
+
 static void on_state(fble_state_t st, const char *detail) {
     bool error = detail && detail[0] == '!';
     if (error) {
@@ -546,7 +591,7 @@ static void on_state(fble_state_t st, const char *detail) {
     case FBLE_SCANNING:
         if (prev == FBLE_READY) buzzer_play(SND_DISCONNECTED);
         stream_started = false;
-        set_screen(SCR_SCAN);
+        goto_screen(SCR_SCAN);
         break;
     case FBLE_CONNECTING:
     case FBLE_SECURING:
@@ -556,20 +601,20 @@ static void on_state(fble_state_t st, const char *detail) {
                  st == FBLE_CONNECTING ? "Connexion..." : st == FBLE_SECURING ? "Sécurisation..."
                  : st == FBLE_DISCOVERING ? "Découverte..." : "Attente du RPC...");
         snprintf(busy_detail, sizeof busy_detail, "%s", detail && !error ? detail : "");
-        if (screen != SCR_BUSY) set_screen(SCR_BUSY);
-        else dirty_full = true;
+        if (screen == SCR_BUSY) dirty_full = true;
+        else goto_screen(SCR_BUSY);
         break;
     case FBLE_PASSKEY:
         ndigits = 0;
         digits[0] = 0;
         buzzer_play(SND_PASSKEY);
-        set_screen(SCR_PASSKEY);
+        goto_screen(SCR_PASSKEY);
         break;
     case FBLE_READY: {
         last_error[0] = 0;
         buzzer_play(SND_CONNECTED);
         stream_started = false;
-        set_screen(SCR_REMOTE);
+        goto_screen(SCR_REMOTE);
         uint8_t buf[RPC_MAX_ENCODED];
         stream_cmd_id = command_id++;
         send_rpc(buf, rpc_encode_start_screen_stream(buf, stream_cmd_id));
@@ -648,6 +693,7 @@ static void tick(btstack_timer_source_t *ts) {
     }
 
     if (dirty_full) redraw();
+    if (screen == SCR_GALLERY) gallery_tick(now);
     if (screen == SCR_SCAN && dirty_list) {
         draw_list();
         dirty_list = false;

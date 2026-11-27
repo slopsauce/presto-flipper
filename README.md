@@ -28,10 +28,11 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
    Les clés sont stockées en flash : les fois suivantes, la reconnexion est automatique.
 4. Écran distant : croix et OK, RETOUR, luminosité −/+, BIP, Clic, Déco.
    - BIP fait biper, vibrer et clignoter le Flipper (`PlayAudiovisualAlert`).
-   - Clic active ou coupe le clic du buzzer du Presto à chaque appui.
+   - Clic active ou coupe le clic du buzzer du Presto à chaque appui (orange = activé).
    - Déco. se déconnecte sans reconnexion automatique.
 5. **Capture d'écran** : toucher l'image du Flipper enregistre un PNG sur la microSD du Presto.
 6. **Vidéo** : un appui long (0,6 s) sur l'image démarre un enregistrement GIF, un toucher l'arrête.
+7. **Galerie** : bouton Galerie sur l'écran de scan, ou en bas de l'écran distant. On y revoit les captures et les vidéos de la carte.
 
 ## Captures d'écran
 
@@ -69,6 +70,24 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
   - un `f_sync` toutes les 5 s limite les pertes en cas de coupure ; il manque alors seulement la fin du fichier.
 - **Format** : GIF plutôt qu'APNG (il faudrait un vrai deflate), WebP (encodeur trop lourd) ou SVG (un rectangle par pixel).
   - l'encodeur (`gif1.c`) fait du LZW sur une table d'enfants directe (2 symboles, pas de hachage, 16 Ko de RAM).
+
+## Galerie
+
+- **Navigation** : dossiers datés, puis fichiers, du plus récent au plus ancien, 6 par page.
+  - un seul dossier : il s'ouvre directement ;
+  - au-delà de 128 fichiers, la liste est tronquée et le compteur affiche `+`.
+- **Visionneuse** : l'image s'affiche dans le même cadre que l'écran recopié (×3, ou ×1,5 en portrait), avec les couleurs du fichier.
+  - boutons Préc. et Suiv. (la liste boucle), Lecture/Pause et Début pour les GIF, Retour ;
+  - Supprimer demande une confirmation : un deuxième toucher dans les 3 s. Un dossier vidé est supprimé aussi.
+- **Lecture des GIF** : en boucle, au rythme des délais du fichier (0-1 cs lus comme 10 cs, comme les navigateurs).
+  - si le décodage prend du retard de plus de 0,5 s, la lecture se recale plutôt que d'accélérer.
+- **Fichiers acceptés** (`imgread.c`, lecture en flux, sans allocation, 512×512 max) :
+  - nos PNG, et tout PNG 1 bit gris ou à palette en deflate « stored ». Les 5 filtres sont gérés. Un PNG compressé est refusé avec un message ;
+  - GIF87a/89a : sous-rectangles, entrelacement, transparence, disposal 2. L'index 0 donne la couleur 0, tout autre index la couleur 1 (prévu pour les images à 2 couleurs).
+- **Liaison BLE** : elle continue en arrière-plan.
+  - en quittant la galerie, on retrouve l'écran qui correspond à l'état du lien ;
+  - seul un appairage par code interrompt la galerie, puisqu'il faut taper le code ;
+  - la galerie est refusée pendant un enregistrement.
 
 - **Bouton BOOT** : il n'est pas utilisé comme déclencheur. Il sert aussi de bouton utilisateur sur GPIO46, mais il tire la CS de la flash et peut perturber l'exécution en XIP.
 
@@ -145,6 +164,8 @@ Par exemple, publier les appels à `furi_hal_speaker_start/stop` dans un message
 | `src/ui.c` | écrans, boutons, rendu de la trame, timings des touches |
 | `src/screenshot.c`, `src/png1.c` | PNG 1 bit sans allocation, arborescence datée |
 | `src/gifrec.c`, `src/gif1.c` | enregistrement GIF (rectangles modifiés, délais réels, limites) |
+| `src/gallery.c`, `src/imgread.c` | galerie : listes, visionneuse, lecteurs PNG/GIF en flux |
+| `src/ui_common.h` | palette, boutons et géométrie partagés entre `ui.c` et `gallery.c` |
 | `src/sd_spi.c` | disk I/O FatFs pour la microSD en SPI |
 | `src/clock.c` | horloge réglée depuis le Flipper |
 | `third_party/fatfs` | FatFs R0.16 p2 (licence ChaN, de type BSD) |

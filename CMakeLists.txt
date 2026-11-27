@@ -34,6 +34,8 @@ add_executable(presto_flipper
   src/png1.c
   src/gif1.c
   src/gifrec.c
+  src/imgread.c
+  src/gallery.c
   src/screenshot.c
   src/sd_spi.c
   third_party/fatfs/ff.c
