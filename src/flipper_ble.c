@@ -54,6 +54,9 @@ static bool listening;
 static enum { D_IDLE, D_SERVICE, D_CHARS, D_CCC_TX, D_CCC_FLOW, D_CCC_STATUS, D_READ_FLOW, D_READ_STATUS, D_DONE } dstep;
 
 static uint32_t credit;      // bytes the Flipper accepts before the next flow notification
+static uint32_t stall_since_ms, flow_stalls, tx_dropped;
+#define FLIPPER_RPC_BUFFER 1024  // RPC_BUFFER_SIZE in the firmware
+#define FLOW_STALL_MS 1500
 static bool rpc_active;
 static uint16_t mtu = ATT_DEFAULT_MTU;
 
@@ -320,6 +323,7 @@ static void on_value(uint16_t value_handle, const uint8_t *v, uint16_t len) {
         if (cb && cb->on_rx) cb->on_rx(v, len);
     } else if (value_handle == ch_flow.value_handle) {
         if (len >= 4) credit = big_endian_read_32(v, 0);
+        printf("flow: credit %lu\n", (unsigned long)credit);
         tx_pump();
     } else if (value_handle == ch_status.value_handle) {
         // Written little-endian by the firmware; any non-zero byte = active.
@@ -374,7 +378,10 @@ static void gatt_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet,
 // ------------------------------------------------------------------------ TX
 
 bool fble_send(const uint8_t *data, size_t len) {
-    if (state != FBLE_READY || len > TXQ_SIZE - txq_len) return false;
+    if (state != FBLE_READY || len > TXQ_SIZE - txq_len) {
+        tx_dropped++;
+        return false;
+    }
     for (size_t i = 0; i < len; i++) txq[(txq_head + txq_len + i) % TXQ_SIZE] = data[i];
     txq_len += len;
     tx_pump();
@@ -498,7 +505,31 @@ void fble_init(const fble_callbacks_t *callbacks) {
     hci_power_control(HCI_POWER_ON);
 }
 
+void fble_stats(uint32_t *credit_out, uint32_t *queued, uint32_t *stalls, uint32_t *dropped) {
+    *credit_out = credit;
+    *queued = (uint32_t)txq_len;
+    *stalls = flow_stalls;
+    *dropped = tx_dropped;
+}
+
 void fble_tick(uint32_t now) {
+    // Safety net: the Flipper re-announces its buffer only when our credit is
+    // exactly 0 and its RPC stream has drained. If that notification never
+    // comes while we have data waiting, assume the (idle) buffer is empty.
+    if (state == FBLE_READY && credit == 0 && txq_len) {
+        if (!stall_since_ms) stall_since_ms = now ? now : 1;
+        else if (now - stall_since_ms > FLOW_STALL_MS) {
+            flow_stalls++;
+            printf("flow control stalled %lu ms, assuming %u bytes free\n", (unsigned long)(now - stall_since_ms),
+                   FLIPPER_RPC_BUFFER);
+            credit = FLIPPER_RPC_BUFFER;
+            stall_since_ms = 0;
+            tx_pump();
+        }
+    } else {
+        stall_since_ms = 0;
+    }
+
     // Expire devices that stopped advertising (not the one we talk to).
     bool changed = false;
     for (int i = 0; i < device_count;) {

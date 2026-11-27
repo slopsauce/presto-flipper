@@ -9,5 +9,8 @@ typedef struct {
 } touch_point_t;
 
 void touch_init(void);
-// Polls the controller (only reads over I2C while INT is low or a touch is held).
+// Call every 10 ms. Reads over I2C while INT is low or a touch is held, and
+// debounces: a touch is reported after 20 ms, a release after 40 ms.
 void touch_poll(touch_point_t *p);
+// Diagnostics: failed I2C reads, and short-lived changes filtered out.
+void touch_stats(uint32_t *i2c_errors, uint32_t *glitches);

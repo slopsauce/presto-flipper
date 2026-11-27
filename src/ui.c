@@ -98,6 +98,19 @@ static bool shot_long; // long press on the image = start recording
 // only: frames the Flipper itself skips are invisible, the RPC frame has no
 // sequence number). Reset when a recording starts.
 static uint32_t frames_dropped;
+
+// Key diagnostics, shown in the status bar for 3 s after each key: what was
+// sent (P=Press S=Short L=Long r=Repeat R=Release), how many the Flipper
+// acknowledged, TX credit and the touch/flow counters.
+#define LONG_PRESS_MS 300  // Flipper: INPUT_LONG_PRESS_COUNTS x INPUT_PRESS_TICKS
+#define REC_PRESS_MS 600
+#define SHOT_COOLDOWN_MS 800
+static struct {
+    uint32_t until, first_id, last_id, acks, errors, last_error;
+    int key, n;
+    char seq[12];
+} diag;
+static uint32_t shot_cooldown_until;
 static uint32_t last_rec_second = UINT32_MAX;
 static int last_minute = -1;
 
@@ -172,6 +185,22 @@ static void draw_status_bar(void) {
             snprintf(s + n, sizeof s - n, "  %lu perdue%s", (unsigned long)frames_dropped, frames_dropped > 1 ? "s" : "");
         color = C_RED;
         gfx_fill(DISP_W - 10 - gfx_text_width(s, 1) - 16, 9, 10, 10, C_RED);
+    } else if (diag.until && (int32_t)(now_ms() - diag.until) < 0) {
+        static const char *names[] = {"Haut", "Bas", "Droite", "Gauche", "OK", "Retour"};
+        uint32_t credit, queued, stalls, dropped, terr, glitches;
+        fble_stats(&credit, &queued, &stalls, &dropped);
+        touch_stats(&terr, &glitches);
+        uint32_t sent = diag.last_id - diag.first_id + 1;
+        snprintf(s, sizeof s, "%s %s ack %lu/%lu cr %lu q%lu g%lu", names[diag.key], diag.seq,
+                 (unsigned long)diag.acks, (unsigned long)sent, (unsigned long)credit, (unsigned long)queued,
+                 (unsigned long)glitches);
+        color = diag.errors || dropped || stalls ? C_RED : C_DIM;
+        if (diag.errors)
+            snprintf(s, sizeof s, "%s %s ERREUR RPC %lu (x%lu)", names[diag.key], diag.seq,
+                     (unsigned long)diag.last_error, (unsigned long)diag.errors);
+        else if (dropped || stalls)
+            snprintf(s + strlen(s), sizeof s - strlen(s), " perdus %lu bloc %lu", (unsigned long)dropped,
+                     (unsigned long)stalls);
     } else if (status_msg[0] && (int32_t)(now_ms() - status_msg_until) < 0) {
         snprintf(s, sizeof s, "%s", status_msg);
         color = status_msg_error ? C_RED : C_ACCENT;
@@ -342,6 +371,18 @@ static void send_rpc(const uint8_t *buf, size_t len) {
 
 static void send_key(int key, int type) {
     uint8_t buf[RPC_MAX_ENCODED];
+    static const char letters[] = "PRSLr"; // RPC_IN_PRESS .. RPC_IN_REPEAT
+    if (type == RPC_IN_PRESS) {
+        memset(&diag, 0, sizeof diag);
+        diag.key = key;
+        diag.first_id = command_id;
+    }
+    if (diag.n < (int)sizeof diag.seq - 1 && !(type == RPC_IN_REPEAT && diag.n && diag.seq[diag.n - 1] == 'r'))
+        diag.seq[diag.n++] = letters[type];
+    diag.last_id = command_id;
+    diag.until = now_ms() + 3000;
+    dirty_status = true;
+    printf("key %d type %d (cmd %lu)\n", key, type, (unsigned long)command_id);
     send_rpc(buf, rpc_encode_input(buf, command_id++, key, type));
 }
 
@@ -466,8 +507,11 @@ static void on_release(int16_t id) {
         break;
     case B_SHOT: // tap: photo, or stop the recording; long press handled in handle_touch
         if (shot_long) break;
+        if (!gifrec_active()) gfx_fill(LCD_X, LCD_Y + LCD_H + 1, LCD_W, 4, C_BEZEL); // progress bar
+        if ((int32_t)(now_ms() - shot_cooldown_until) < 0) break; // bounce after a capture
         if (gifrec_active()) rec_stop();
         else take_screenshot();
+        shot_cooldown_until = now_ms() + SHOT_COOLDOWN_MS;
         break;
     case B_DEL:
         if (ndigits) digits[--ndigits] = 0;
@@ -524,14 +568,22 @@ static void handle_touch(uint32_t now) {
     }
     touch_was_down = t.down;
 
-    if (pressed == B_SHOT && !shot_long && !gifrec_active() && now - press_t0 >= 600) {
-        shot_long = true;
-        rec_start();
+    if (pressed == B_SHOT && !shot_long && !gifrec_active()) {
+        // Progress bar in the bottom bezel: fills up until the recording starts.
+        uint32_t held = now - press_t0;
+        int w = held >= REC_PRESS_MS ? LCD_W : (int)(held * LCD_W / REC_PRESS_MS);
+        if (held > 120) gfx_fill(LCD_X, LCD_Y + LCD_H + 1, w, 4, C_RED);
+        if (held >= REC_PRESS_MS) {
+            shot_long = true;
+            gfx_fill(LCD_X, LCD_Y + LCD_H + 1, LCD_W, 4, C_BEZEL);
+            rec_start();
+            shot_cooldown_until = now + SHOT_COOLDOWN_MS;
+        }
     }
 
     // Flipper timing: Long after 300 ms, then Repeat every 150 ms.
     if (pressed >= B_UP && pressed <= B_BACK && screen == SCR_REMOTE) {
-        if (!long_sent && now - press_t0 >= 300) {
+        if (!long_sent && now - press_t0 >= LONG_PRESS_MS) {
             send_key(pressed, RPC_IN_LONG);
             long_sent = true;
             next_repeat = now + 150;
@@ -652,6 +704,14 @@ static void on_frame(const uint8_t *data, size_t len, int orientation) {
 }
 
 static void on_response(uint32_t id, uint32_t status, uint32_t content) {
+    if (diag.first_id && id >= diag.first_id && id <= diag.last_id) {
+        if (status == 0) diag.acks++;
+        else {
+            diag.errors++;
+            diag.last_error = status;
+        }
+        dirty_status = true;
+    }
     if (status != 0) {
         printf("rpc: command %lu -> status %lu\n", (unsigned long)id, (unsigned long)status);
         if (id == stream_cmd_id) {

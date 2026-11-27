@@ -54,5 +54,9 @@ uint16_t fble_mtu(void);
 // queue is full or the link is not ready.
 bool fble_send(const uint8_t *data, size_t len);
 
+// Diagnostics: current TX credit, bytes waiting, flow-control stalls
+// recovered by the safety net, messages dropped (queue full / not ready).
+void fble_stats(uint32_t *credit, uint32_t *queued, uint32_t *stalls, uint32_t *dropped);
+
 // Called every ~100 ms from the UI tick (timeouts, pruning).
 void fble_tick(uint32_t now_ms);

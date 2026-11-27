@@ -52,6 +52,9 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
 ## Vidéos (GIF animé)
 
 - **Commandes** : appui long sur l'image pour démarrer, toucher pour arrêter.
+  - une barre rouge sous l'image se remplit pendant l'appui : l'enregistrement démarre quand elle est pleine (0,6 s) ;
+  - relâcher avant donne une capture PNG ;
+  - après une capture ou un démarrage, les touchers sur l'image sont ignorés 0,8 s (anti-rafale).
 - **Pendant l'enregistrement** : cadre rouge autour de l'écran, `REC 0:12 / 2:00  64 Ko  3 perdues` dans la barre d'état, sons de début et de fin.
 - **Images perdues** : nombre de trames différentes écrasées avant d'avoir été encodées (on garde toujours la plus récente).
   - il est remis à zéro à chaque enregistrement et rappelé dans le message de fin ;
@@ -90,6 +93,16 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
   - la galerie est refusée pendant un enregistrement.
 
 - **Bouton BOOT** : il n'est pas utilisé comme déclencheur. Il sert aussi de bouton utilisateur sur GPIO46, mais il tire la CS de la flash et peut perturber l'exécution en XIP.
+
+Le tactile est filtré (anti-rebond) : un contact est retenu après 20 ms, un relâchement après 40 ms. Une coupure isolée au milieu d'un appui est donc ignorée.
+
+**Diagnostic (version de test)** : après chaque touche, la barre d'état affiche pendant 3 s ce qui est parti vers le Flipper.
+- Exemple : `OK PSR ack 3/3 cr 958 q0 g3`.
+- Événements envoyés : P = Press, S = Short, L = Long, r = Repeat, R = Release.
+- `ack` : réponses OK du Flipper sur le nombre d'événements envoyés.
+- `cr` : crédit d'envoi BLE. `q` : octets en attente. `g` : rebonds tactiles filtrés.
+- En rouge : une erreur RPC, des messages perdus ou un blocage du contrôle de flux.
+- Si le Flipper n'annonce pas de nouveau crédit 1,5 s après que le nôtre est tombé à 0 avec des données en attente, le firmware suppose son buffer vide (filet de sécurité, compté comme « bloc »).
 
 Les appuis reproduisent le service input du Flipper (`applications/services/input/input.c`) :
 
