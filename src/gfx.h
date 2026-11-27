@@ -11,5 +11,7 @@ void gfx_frame(int x, int y, int w, int h, int t, uint8_t c);
 void gfx_text(int x, int y, const char *s, int scale, uint8_t fg, int bg);
 int gfx_text_width(const char *s, int scale);
 void gfx_text_centered(int x, int y, int w, const char *s, int scale, uint8_t fg, int bg);
+// Right-aligned: the text ends at x_right. Returns its left x.
+int gfx_text_right(int x_right, int y, const char *s, int scale, uint8_t fg, int bg);
 // Rows painted by opaque text, relative to its y: [y + top, y + top + height).
 void gfx_text_box(int scale, int *top, int *height);

@@ -138,6 +138,24 @@ static const note_t SND_SHUTTER[] = {{2400, 12}, {0, 25}, {1400, 30}, {0, 0}};
 static uint32_t now_ms(void) { return btstack_run_loop_get_time_ms(); }
 static void set_screen(screen_t s);
 
+static bool is_flipper_key(int id) { return id >= B_UP && id <= B_BACK; }
+
+// Brightness setting (1..10) as a 0..255 level, for the backlight and LEDs.
+static uint8_t brightness_level(void) { return (uint8_t)(settings.brightness * 255 / 10); }
+
+// "  3 perdues" (with the separator given), or nothing when no frame was lost.
+static void fmt_dropped(char *s, size_t n, const char *sep) {
+    if (frames_dropped) snprintf(s, n, "%s%lu perdue%s", sep, (unsigned long)frames_dropped, frames_dropped > 1 ? "s" : "");
+    else s[0] = 0;
+}
+
+// Long-press progress bar in the bottom bezel: w px in colour c, the rest
+// erased (w = 0: no bar). Each pixel written once (redrawn every tick).
+static void draw_rec_progress(int w, uint8_t c) {
+    gfx_fill(LCD_X, LCD_Y + LCD_H + 1, w, 4, c);
+    gfx_fill(LCD_X + w, LCD_Y + LCD_H + 1, LCD_W - w, 4, C_BEZEL);
+}
+
 // ------------------------------------------------------------------ drawing
 
 static void draw_button(const button_t *b, bool down) {
@@ -149,23 +167,23 @@ static void draw_button(const button_t *b, bool down) {
 static void draw_status_bar(void) {
     // Redrawn every second (clock, REC counter): clear-then-draw is only safe
     // once the scanout has left the bar (<= 1.6 ms wait, 28 rows).
-    display_wait_scan_outside(0, 28);
-    gfx_fill(0, 0, DISP_W, 28, C_PANEL);
+    display_wait_scan_outside(0, TITLE_BAR_H);
+    gfx_fill(0, 0, DISP_W, TITLE_BAR_H, C_PANEL);
     char s[64];
     snprintf(s, sizeof s, "%s", fble_connected_name());
     gfx_fill(10, 9, 10, 10, C_GREEN);
     gfx_text(28, 6, s, 1, C_FG, -1);
     uint8_t color = C_DIM;
+    uint32_t now = now_ms();
     if (gifrec_active()) {
-        uint32_t el = gifrec_elapsed_ms(now_ms()) / 1000, max = GIFREC_MAX_MS / 1000;
-        int n = snprintf(s, sizeof s, "REC %lu:%02lu / %lu:%02lu  %lu Ko", (unsigned long)(el / 60),
-                         (unsigned long)(el % 60), (unsigned long)(max / 60), (unsigned long)(max % 60),
-                         (unsigned long)(gifrec_bytes() / 1024));
-        if (frames_dropped && n > 0 && (size_t)n < sizeof s)
-            snprintf(s + n, sizeof s - n, "  %lu perdue%s", (unsigned long)frames_dropped, frames_dropped > 1 ? "s" : "");
+        uint32_t el = gifrec_elapsed_ms(now) / 1000, max = GIFREC_MAX_MS / 1000;
+        char lost[24];
+        fmt_dropped(lost, sizeof lost, "  ");
+        snprintf(s, sizeof s, "REC %lu:%02lu / %lu:%02lu  %lu Ko%s", (unsigned long)(el / 60), (unsigned long)(el % 60),
+                 (unsigned long)(max / 60), (unsigned long)(max % 60), (unsigned long)(gifrec_bytes() / 1024), lost);
         color = C_RED;
         gfx_fill(DISP_W - 10 - gfx_text_width(s, 1) - 16, 9, 10, 10, C_RED);
-    } else if (diag.until && (int32_t)(now_ms() - diag.until) < 0) {
+    } else if (ms_pending(now, diag.until)) {
         static const char *names[] = {"Haut", "Bas", "Droite", "Gauche", "OK", "Retour"};
         uint32_t credit, queued, stalls, dropped, terr, glitches;
         fble_stats(&credit, &queued, &stalls, &dropped);
@@ -181,7 +199,7 @@ static void draw_status_bar(void) {
         else if (dropped || stalls)
             snprintf(s + strlen(s), sizeof s - strlen(s), " perdus %lu bloc %lu", (unsigned long)dropped,
                      (unsigned long)stalls);
-    } else if (status_msg[0] && (int32_t)(now_ms() - status_msg_until) < 0) {
+    } else if (status_msg[0] && !ms_reached(now, status_msg_until)) {
         snprintf(s, sizeof s, "%s", status_msg);
         color = status_msg_error ? C_RED : C_ACCENT;
     } else {
@@ -194,44 +212,32 @@ static void draw_status_bar(void) {
         snprintf(s + n, sizeof s - n, "Lum %d/10", settings.brightness);
     }
     // Opaque: a long message may run over the Flipper name on the left.
-    gfx_text(DISP_W - 10 - gfx_text_width(s, 1), 6, s, 1, color, C_PANEL);
+    gfx_text_right(DISP_W - 10, 6, s, 1, color, C_PANEL);
 }
 
 static void draw_lcd(void) {
     bool vertical = flipper_vertical(frame_orientation);
-    int lw = vertical ? 64 : 128, lh = vertical ? 128 : 64;
-    int tw = vertical ? 96 : LCD_W, th = LCD_H; // x3, or x1.5 when vertical
-    int ox = LCD_X + (LCD_W - tw) / 2, oy = LCD_Y;
-    static uint8_t xmap[LCD_W], line[LCD_W];
-    for (int tx = 0; tx < tw; tx++) xmap[tx] = (uint8_t)(tx * lw / tw);
-    // Wait for the scanout to leave the mirror, then redraw it in ~1 ms: each
-    // source row is expanded once and copied to its 2-3 screen rows.
+    int lw, lh;
+    flipper_size(frame_orientation, &lw, &lh);
+    int tw = vertical ? 96 : LCD_W; // x3, or x1.5 when vertical (full height)
+    // Wait for the scanout to leave the mirror, then redraw it in ~1 ms.
     display_wait_scan_outside(LCD_Y, LCD_Y + LCD_H);
     if (frame_orientation != drawn_orientation) {
         gfx_fill(LCD_X, LCD_Y, LCD_W, LCD_H, vertical ? C_BEZEL : C_LCD_OFF);
         drawn_orientation = frame_orientation;
     }
-    uint8_t *fb = display_fb();
-    int built = -1;
-    for (int ty = 0; ty < th; ty++) {
-        int ly = ty * lh / th;
-        if (ly != built) {
-            for (int tx = 0; tx < tw; tx++)
-                line[tx] = flipper_pixel(frame, xmap[tx], ly, frame_orientation) ? C_LCD_ON : C_LCD_OFF;
-            built = ly;
-        }
-        memcpy(fb + (oy + ty) * DISP_W + ox, line, (size_t)tw);
-    }
+    flipper_src_t src = {frame, frame_orientation, 1};
+    ui_blit_scaled(LCD_X + (LCD_W - tw) / 2, LCD_Y, tw, LCD_H, lw, lh, flipper_src_pixel, &src, C_LCD_OFF, C_LCD_ON);
 }
 
 static void draw_rec_frame(void) {
-    gfx_frame(LCD_X - 8, LCD_Y - 6, LCD_W + 16, LCD_H + 12, 4, gifrec_active() ? C_RED : C_BEZEL);
+    gfx_frame(BEZEL_X, BEZEL_Y, BEZEL_W, BEZEL_H, 4, gifrec_active() ? C_RED : C_BEZEL);
 }
 
 static void draw_remote(void) {
     gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
     draw_status_bar();
-    gfx_fill(LCD_X - 8, LCD_Y - 6, LCD_W + 16, LCD_H + 12, C_BEZEL);
+    gfx_fill(BEZEL_X, BEZEL_Y, BEZEL_W, BEZEL_H, C_BEZEL);
     gfx_fill(LCD_X, LCD_Y, LCD_W, LCD_H, C_LCD_OFF);
     draw_rec_frame();
     drawn_orientation = RPC_OR_HORIZONTAL;
@@ -274,9 +280,9 @@ static void draw_list(bool force, uint32_t now) {
     // Background only where no row is drawn (gaps and unused rows).
     for (int i = 0; i < shown; i++) {
         int y = LIST_Y + i * ROW_H;
-        gfx_fill(0, y, 16, ROW_H, C_BG);
-        gfx_fill(DISP_W - 16, y, 16, ROW_H, C_BG);
-        gfx_fill(16, y + ROW_H - 6, DISP_W - 32, 6, C_BG);
+        gfx_fill(0, y, ROW_X, ROW_H, C_BG);
+        gfx_fill(ROW_X + ROW_W, y, ROW_X, ROW_H, C_BG);
+        gfx_fill(ROW_X, y + ROW_H - 6, ROW_W, 6, C_BG);
     }
     gfx_fill(0, LIST_Y + shown * ROW_H, DISP_W, (LIST_ROWS - shown) * ROW_H, C_BG);
     if (n == 0) {
@@ -285,14 +291,10 @@ static void draw_list(bool force, uint32_t now) {
         gfx_text_centered(0, LIST_Y + 62, DISP_W, "et pas connecté à un téléphone.", 1, C_DIM, -1);
     }
     for (int i = 0; i < shown; i++) {
-        int y = LIST_Y + i * ROW_H;
-        bool down = pressed == B_DEV0 + i;
-        gfx_fill(16, y, DISP_W - 32, ROW_H - 6, down ? C_BTN_HI : C_PANEL);
-        gfx_text(28, y + 6, d[i].name, 2, down ? C_BG : C_FG, -1);
-        char s[32];
-        snprintf(s, sizeof s, "%d dBm", d[i].rssi);
-        gfx_text(DISP_W - 28 - gfx_text_width(s, 1), y + 8, s, 1, down ? C_BG : C_DIM, -1);
-        if (d[i].bonded) gfx_text(DISP_W - 28 - gfx_text_width("appairé", 1), y + 30, "appairé", 1, down ? C_BG : C_ACCENT, -1);
+        char rssi[16];
+        snprintf(rssi, sizeof rssi, "%d dBm", d[i].rssi);
+        ui_draw_row(LIST_Y + i * ROW_H, ROW_H - 6, pressed == B_DEV0 + i, d[i].name, rssi, C_DIM,
+                    d[i].bonded ? "appairé" : NULL, C_ACCENT);
     }
 }
 
@@ -359,18 +361,15 @@ static const button_t *buttons_for_screen(int *n) {
 static int16_t hit_test(int x, int y) {
     int n;
     const button_t *b = buttons_for_screen(&n);
-    for (int i = 0; i < n; i++) {
-        if (x >= b[i].x && x < b[i].x + b[i].w && y >= b[i].y && y < b[i].y + b[i].h) return b[i].id;
-    }
-    if (screen == SCR_REMOTE && x >= LCD_X && x < LCD_X + LCD_W && y >= LCD_Y && y < LCD_Y + LCD_H) return B_SHOT;
-    if (screen == SCR_REMOTE && y < 28) return B_STATUS;
+    for (int i = 0; i < n; i++)
+        if (button_hit(&b[i], x, y)) return b[i].id;
+    if (screen == SCR_REMOTE && rect_hit(LCD_X, LCD_Y, LCD_W, LCD_H, x, y)) return B_SHOT;
+    if (screen == SCR_REMOTE && y < TITLE_BAR_H) return B_STATUS;
     if (screen == SCR_SCAN) {
         int count;
         fble_devices(&count);
-        for (int i = 0; i < count && i < LIST_ROWS; i++) {
-            int ry = LIST_Y + i * ROW_H;
-            if (y >= ry && y < ry + ROW_H - 6 && x >= 16 && x < DISP_W - 16) return B_DEV0 + i;
-        }
+        for (int i = 0; i < count && i < LIST_ROWS; i++)
+            if (row_hit(LIST_Y + i * ROW_H, ROW_H - 6, x, y)) return B_DEV0 + i;
         if (fble_has_bond() && button_hit(&forget_button, x, y)) return B_FORGET;
         if (button_hit(&scan_gallery_button, x, y)) return B_GALLERY;
     }
@@ -395,8 +394,20 @@ static void send_rpc(const uint8_t *buf, size_t len) {
     if (!fble_send(buf, len)) printf("tx queue full, dropped %u bytes\n", (unsigned)len);
 }
 
+// Encodes and sends one request with the next command id:
+// RPC_SEND(rpc_encode_input, key, type).
+#define RPC_SEND(encode, ...)                                                   \
+    do {                                                                        \
+        uint8_t rpc_buf_[RPC_MAX_ENCODED];                                      \
+        send_rpc(rpc_buf_, encode(rpc_buf_, command_id++, ##__VA_ARGS__));       \
+    } while (0)
+
+static void ask_battery(uint32_t now) {
+    RPC_SEND(rpc_encode_property_get, "pwrinfo.charge");
+    battery_asked = now;
+}
+
 static void send_key(int key, int type) {
-    uint8_t buf[RPC_MAX_ENCODED];
     static const char letters[] = "PRSLr"; // RPC_IN_PRESS .. RPC_IN_REPEAT
     if (type == RPC_IN_PRESS) {
         memset(&diag, 0, sizeof diag);
@@ -409,12 +420,10 @@ static void send_key(int key, int type) {
     diag.until = settings.diag ? now_ms() + 3000 : 0;
     dirty_status = true;
     if (settings.diag) printf("key %d type %d (cmd %lu)\n", key, type, (unsigned long)command_id);
-    send_rpc(buf, rpc_encode_input(buf, command_id++, key, type));
+    RPC_SEND(rpc_encode_input, key, type);
 }
 
-static void apply_brightness(void) {
-    display_set_backlight((uint8_t)(settings.brightness * 255 / 10));
-}
+static void apply_brightness(void) { display_set_backlight(brightness_level()); }
 
 static void show_status(const char *msg, bool error) {
     snprintf(status_msg, sizeof status_msg, "%s", msg);
@@ -459,10 +468,9 @@ static void rec_start(void) {
 
 // Called when a recording ended, by the user or by itself (msg = result).
 static void rec_ended(bool ok, const char *msg) {
-    char full[64];
-    if (frames_dropped) snprintf(full, sizeof full, "%s (%lu perdue%s)", msg, (unsigned long)frames_dropped,
-                                 frames_dropped > 1 ? "s" : "");
-    else snprintf(full, sizeof full, "%s", msg);
+    char full[64], lost[24];
+    fmt_dropped(lost, sizeof lost, " (");
+    snprintf(full, sizeof full, "%s%s%s", msg, lost, lost[0] ? ")" : "");
     printf("gif: %s\n", full);
     show_status(full, !ok);
     buzzer_play(ok ? SND_REC_STOP : SND_ERROR);
@@ -482,7 +490,7 @@ static void on_press(int16_t id, uint32_t now) {
         press_t0 = now;
         shot_long = status_long = false;
     }
-    if (id >= B_UP && id <= B_BACK) {
+    if (is_flipper_key(id)) {
         send_key(id, RPC_IN_PRESS);
         press_t0 = now;
         long_sent = false;
@@ -490,7 +498,7 @@ static void on_press(int16_t id, uint32_t now) {
 }
 
 static void on_release(int16_t id) {
-    if (id >= B_UP && id <= B_BACK) {
+    if (is_flipper_key(id)) {
         if (!long_sent) send_key(id, RPC_IN_SHORT);
         send_key(id, RPC_IN_RELEASE);
         return;
@@ -505,11 +513,9 @@ static void on_release(int16_t id) {
         settings_changed();
         dirty_status = true;
         break;
-    case B_ALERT: { // makes the Flipper beep, vibrate and blink
-        uint8_t buf[RPC_MAX_ENCODED];
-        send_rpc(buf, rpc_encode_audiovisual_alert(buf, command_id++));
+    case B_ALERT: // makes the Flipper beep, vibrate and blink
+        RPC_SEND(rpc_encode_audiovisual_alert);
         break;
-    }
     case B_CLICK:
         settings.key_clicks = !settings.key_clicks;
         settings_changed();
@@ -535,8 +541,8 @@ static void on_release(int16_t id) {
         break;
     case B_SHOT: // tap: photo, or stop the recording; long press handled in handle_touch
         if (shot_long) break;
-        if (!gifrec_active()) gfx_fill(LCD_X, LCD_Y + LCD_H + 1, LCD_W, 4, C_BEZEL); // progress bar
-        if ((int32_t)(now_ms() - shot_cooldown_until) < 0) break; // bounce after a capture
+        if (!gifrec_active()) draw_rec_progress(0, 0);
+        if (!ms_reached(now_ms(), shot_cooldown_until)) break; // bounce after a capture
         if (gifrec_active()) rec_stop();
         else take_screenshot();
         shot_cooldown_until = now_ms() + SHOT_COOLDOWN_MS;
@@ -609,22 +615,22 @@ static void handle_touch(uint32_t now) {
         // Progress bar in the bottom bezel: fills up until the recording starts.
         uint32_t held = ms_since(now, press_t0);
         int w = held >= REC_PRESS_MS ? LCD_W : (int)(held * LCD_W / REC_PRESS_MS);
-        if (held > 120) gfx_fill(LCD_X, LCD_Y + LCD_H + 1, w, 4, C_RED);
+        if (held > 120) draw_rec_progress(w, C_RED);
         if (held >= REC_PRESS_MS) {
             shot_long = true;
-            gfx_fill(LCD_X, LCD_Y + LCD_H + 1, LCD_W, 4, C_BEZEL);
+            draw_rec_progress(0, 0);
             rec_start();
             shot_cooldown_until = now + SHOT_COOLDOWN_MS;
         }
     }
 
     // Flipper timing: Long after 300 ms, then Repeat every 150 ms.
-    if (pressed >= B_UP && pressed <= B_BACK && screen == SCR_REMOTE) {
+    if (is_flipper_key(pressed) && screen == SCR_REMOTE) {
         if (!long_sent && ms_since(now, press_t0) >= LONG_PRESS_MS) {
             send_key(pressed, RPC_IN_LONG);
             long_sent = true;
             next_repeat = now + 150;
-        } else if (long_sent && (int32_t)(now - next_repeat) >= 0) {
+        } else if (long_sent && ms_reached(now, next_repeat)) {
             send_key(pressed, RPC_IN_REPEAT);
             next_repeat += 150;
         }
@@ -640,21 +646,26 @@ static void set_screen(screen_t s) {
     dirty_full = true;
 }
 
-// Back from the gallery to whatever the BLE state calls for.
-static void leave_gallery(void) {
-    gallery_close();
-    switch (fble_state()) {
-    case FBLE_READY:
-        set_screen(SCR_REMOTE);
-        drawn_orientation = -1;
-        frame_pending = stream_started; // repaint the last frame
-        break;
-    case FBLE_PASSKEY: set_screen(SCR_PASSKEY); break;
+// The screen a BLE state calls for.
+static screen_t screen_for_state(fble_state_t st) {
+    switch (st) {
+    case FBLE_READY: return SCR_REMOTE;
+    case FBLE_PASSKEY: return SCR_PASSKEY;
     case FBLE_CONNECTING:
     case FBLE_SECURING:
     case FBLE_DISCOVERING:
-    case FBLE_WAIT_RPC: set_screen(SCR_BUSY); break;
-    default: set_screen(SCR_SCAN); break;
+    case FBLE_WAIT_RPC: return SCR_BUSY;
+    default: return SCR_SCAN;
+    }
+}
+
+// Back from the gallery to whatever the BLE state calls for.
+static void leave_gallery(void) {
+    gallery_close();
+    set_screen(screen_for_state(fble_state()));
+    if (screen == SCR_REMOTE) {
+        drawn_orientation = -1;
+        frame_pending = stream_started; // repaint the last frame
     }
 }
 
@@ -682,7 +693,7 @@ static void on_state(fble_state_t st, const char *detail) {
         stream_started = false;
         goto_screen(SCR_SCAN);
         break;
-    case FBLE_CONNECTING:
+    case FBLE_CONNECTING: // the busy screen
     case FBLE_SECURING:
     case FBLE_DISCOVERING:
     case FBLE_WAIT_RPC:
@@ -704,13 +715,10 @@ static void on_state(fble_state_t st, const char *detail) {
         buzzer_play(SND_CONNECTED);
         stream_started = false;
         goto_screen(SCR_REMOTE);
-        uint8_t buf[RPC_MAX_ENCODED];
-        stream_cmd_id = command_id++;
-        send_rpc(buf, rpc_encode_start_screen_stream(buf, stream_cmd_id));
-        // Set our clock from the Flipper RTC (used for the screenshot names).
-        send_rpc(buf, rpc_encode_get_datetime(buf, command_id++));
-        send_rpc(buf, rpc_encode_property_get(buf, command_id++, "pwrinfo.charge"));
-        battery_asked = now_ms();
+        stream_cmd_id = command_id;
+        RPC_SEND(rpc_encode_start_screen_stream);
+        RPC_SEND(rpc_encode_get_datetime); // our clock, from the Flipper RTC (file names)
+        ask_battery(now_ms());
         break;
     }
     default:
@@ -770,18 +778,13 @@ static void on_datetime(const rpc_datetime_t *d) {
     dirty_status = true;
 }
 
-static bool ends_with(const char *s, const char *suffix) {
-    size_t n = strlen(s), m = strlen(suffix);
-    return n >= m && strcmp(s + n - m, suffix) == 0;
-}
-
 // power.charge.level = "87", power.charge.state = charging / charged / discharging
 static void on_property(const char *key, const char *value) {
-    if (ends_with(key, "charge.level")) {
+    if (ends_with_ci(key, "charge.level")) {
         int v = 0;
         for (const char *p = value; *p >= '0' && *p <= '9'; p++) v = v * 10 + (*p - '0');
         if (v <= 100) battery_level = v;
-    } else if (ends_with(key, "charge.state")) {
+    } else if (ends_with_ci(key, "charge.state")) {
         battery_charging = strcmp(value, "charging") == 0;
     } else {
         return;
@@ -810,11 +813,7 @@ static void tick(btstack_timer_source_t *ts) {
     if (ms_since(now, last_slow_tick) >= 100) {
         last_slow_tick = now;
         fble_tick(now);
-        if (fble_state() == FBLE_READY && ms_since(now, battery_asked) >= BATTERY_POLL_MS) {
-            uint8_t buf[RPC_MAX_ENCODED];
-            send_rpc(buf, rpc_encode_property_get(buf, command_id++, "pwrinfo.charge"));
-            battery_asked = now;
-        }
+        if (fble_state() == FBLE_READY && ms_since(now, battery_asked) >= BATTERY_POLL_MS) ask_battery(now);
     }
 
     // The Finder ejected the card: it is ours again.
@@ -837,7 +836,7 @@ static void tick(btstack_timer_source_t *ts) {
     if (gifrec_active()) lm = LEDS_RECORDING;
     if (usbdisk_lent()) lm = LEDS_USB;
     leds_set(lm);
-    leds_tick(now, (uint8_t)(settings.brightness * 255 / 10));
+    leds_tick(now, brightness_level());
 
     if (dirty_full) redraw();
     if (screen == SCR_GALLERY) gallery_tick(now);
@@ -851,12 +850,12 @@ static void tick(btstack_timer_source_t *ts) {
             last_minute = dt.minute;
             dirty_status = true;
         }
-        if (status_msg[0] && (int32_t)(now - status_msg_until) >= 0) dirty_status = true;
+        if (status_msg[0] && ms_reached(now, status_msg_until)) dirty_status = true;
         if (dirty_status) {
             draw_status_bar();
             dirty_status = false;
         }
-        if (flash_until && (int32_t)(now - flash_until) >= 0) {
+        if (flash_until && ms_reached(now, flash_until)) {
             flash_until = 0;
             drawn_orientation = -1; // repaint the whole LCD area
             frame_pending = true;

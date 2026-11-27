@@ -11,6 +11,7 @@
 #include "screenshot.h"
 #include "ui_common.h"
 #include "usb_disk.h"
+#include "util.h"
 
 #define MAX_ENTRIES 128
 #define NAME_LEN 40
@@ -69,16 +70,21 @@ static const note_t SND_DEL[] = {{660, 60}, {440, 90}, {0, 0}};
 
 // ------------------------------------------------------------------ listing
 
-static bool ends_with(const char *s, const char *ext) {
-    size_t n = strlen(s), m = strlen(ext);
-    if (n < m) return false;
-    for (size_t i = 0; i < m; i++) {
-        char c = s[n - m + i];
-        if (c >= 'A' && c <= 'Z') c += 32;
-        if (c != ext[i]) return false;
-    }
-    return true;
+static bool is_gif_name(const char *name) { return ends_with_ci(name, ".gif"); }
+
+// Path of an entry of the current folder (name NULL: the folder itself).
+static void entry_path(char *path, size_t n, const char *name) {
+    if (name) snprintf(path, n, CAPTURE_ROOT "/%s/%s", folder, name);
+    else snprintf(path, n, CAPTURE_ROOT "/%s", folder);
 }
+
+// "1,5 s" from centiseconds.
+static void fmt_seconds(char *s, size_t n, uint32_t cs) {
+    snprintf(s, n, "%lu,%lu s", (unsigned long)(cs / 100), (unsigned long)(cs / 10 % 10));
+}
+
+// Display time of the current GIF frame: 0-1 cs means 10 cs (browsers' rule).
+static uint32_t gif_frame_ms(void) { return (gif.delay_cs < 2 ? 10 : gif.delay_cs) * 10u; }
 
 static void load_list(void) {
     count = first = 0;
@@ -90,7 +96,7 @@ static void load_list(void) {
     }
     char path[80];
     if (level == LV_FOLDERS) snprintf(path, sizeof path, CAPTURE_ROOT);
-    else snprintf(path, sizeof path, CAPTURE_ROOT "/%s", folder);
+    else entry_path(path, sizeof path, NULL);
     DIR dir;
     if (f_opendir(&dir, path) != FR_OK) {
         snprintf(message, sizeof message, level == LV_FOLDERS ? "Aucune capture pour l'instant." : "Dossier illisible.");
@@ -100,7 +106,7 @@ static void load_list(void) {
     while (f_readdir(&dir, &fi) == FR_OK && fi.fname[0]) {
         if (fi.fname[0] == '.') continue;
         bool is_dir = fi.fattrib & AM_DIR;
-        if (level == LV_FOLDERS ? !is_dir : (is_dir || !(ends_with(fi.fname, ".png") || ends_with(fi.fname, ".gif"))))
+        if (level == LV_FOLDERS ? !is_dir : (is_dir || !(ends_with_ci(fi.fname, ".png") || is_gif_name(fi.fname))))
             continue;
         if (strlen(fi.fname) >= NAME_LEN) continue;
         if (count == MAX_ENTRIES) {
@@ -123,6 +129,13 @@ static void load_list(void) {
 
 // ------------------------------------------------------------------ drawing
 
+// Folder chosen in the list: show its files.
+static void enter_folder(const char *name) {
+    snprintf(folder, sizeof folder, "%s", name);
+    level = LV_FILES;
+    load_list();
+}
+
 static void draw_header(const char *title, int scale) {
     gfx_fill(0, 0, DISP_W, 56, C_PANEL);
     gfx_text(16, 28 - 8 * scale, title, scale, C_FG, -1);
@@ -130,17 +143,11 @@ static void draw_header(const char *title, int scale) {
 }
 
 static void draw_row(int i) {
-    int r = i - first, y = ROW_Y + r * ROW_H;
-    bool down = pressed == G_ROW0 + r;
-    gfx_fill(16, y, DISP_W - 32, ROW_H - 6, down ? C_BTN_HI : C_PANEL);
-    uint8_t fg = down ? C_BG : C_FG;
-    gfx_text(28, y + 9, names[i], 2, fg, -1);
-    if (level == LV_FILES) {
-        char s[24];
-        const char *kind = ends_with(names[i], ".gif") ? "GIF" : "PNG";
-        snprintf(s, sizeof s, "%s  %lu Ko", kind, (unsigned long)((sizes[i] + 1023) / 1024));
-        gfx_text(DISP_W - 28 - gfx_text_width(s, 1), y + 17, s, 1, down ? C_BG : C_DIM, -1);
-    }
+    int r = i - first;
+    char s[24] = "";
+    if (level == LV_FILES)
+        snprintf(s, sizeof s, "%s  %lu Ko", is_gif_name(names[i]) ? "GIF" : "PNG", (unsigned long)kib_ceil(sizes[i]));
+    ui_draw_row(ROW_Y + r * ROW_H, ROW_H - 6, pressed == G_ROW0 + r, names[i], s[0] ? s : NULL, C_DIM, NULL, 0);
 }
 
 static void draw_list_screen(void) {
@@ -198,8 +205,10 @@ static void draw_usb_screen(void) {
 #define INFO_Y (LCD_Y + LCD_H + 6) // 232: below the bezel
 #define INFO_H 26
 
+static int img_pixel(int x, int y, void *ctx) { return bitimg_get((const bitimg_t *)ctx, x, y); }
+
 static void draw_image(void) {
-    const int bx = LCD_X - 8, by = LCD_Y - 6, bw = LCD_W + 16, bh = LCD_H + 12;
+    const int bx = BEZEL_X, by = BEZEL_Y, bw = BEZEL_W, bh = BEZEL_H;
     if (!view_ok) {
         gfx_fill(bx, by, bw, bh, C_BEZEL);
         gfx_fill(LCD_X, LCD_Y, LCD_W, LCD_H, C_BG);
@@ -217,36 +226,27 @@ static void draw_image(void) {
     if (tw < 1) tw = 1;
     if (th < 1) th = 1;
     int ox = LCD_X + (LCD_W - tw) / 2, oy = LCD_Y + (LCD_H - th) / 2;
-    static uint16_t xmap[LCD_W];
-    for (int tx = 0; tx < tw; tx++) xmap[tx] = (uint16_t)((2 * tx + 1) * img.w / (2 * tw));
-    static uint8_t line[LCD_W];
-    uint8_t *fb = display_fb();
-    int built = -1;
     display_wait_scan_outside(by, INFO_Y + INFO_H); // the info line is redrawn right after
     gfx_fill(bx, by, bw, oy - by, C_BEZEL);
     gfx_fill(bx, oy + th, bw, by + bh - oy - th, C_BEZEL);
     gfx_fill(bx, oy, ox - bx, th, C_BEZEL);
     gfx_fill(ox + tw, oy, bx + bw - ox - tw, th, C_BEZEL);
-    for (int ty = 0; ty < th; ty++) {
-        int sy = (2 * ty + 1) * img.h / (2 * th);
-        if (sy != built) {
-            for (int tx = 0; tx < tw; tx++) line[tx] = bitimg_get(&img, xmap[tx], sy) ? C_IMG1 : C_IMG0;
-            built = sy;
-        }
-        memcpy(fb + (oy + ty) * DISP_W + ox, line, (size_t)tw);
-    }
+    ui_blit_scaled(ox, oy, tw, th, img.w, img.h, img_pixel, &img, C_IMG0, C_IMG1);
 }
 
 static void draw_info(void) {
-    char s[64];
-    if (!view_ok) s[0] = 0;
-    else if (is_gif)
-        snprintf(s, sizeof s, "GIF %ux%u  image %lu  %lu,%lu s%s", img.w, img.h, (unsigned long)gif.frame + 1,
-                 (unsigned long)(gif_cs / 100), (unsigned long)(gif_cs / 10 % 10), gif_total_cs ? "" : "");
-    else snprintf(s, sizeof s, "PNG %ux%u  %lu Ko", img.w, img.h, (unsigned long)((sizes[current] + 1023) / 1024));
-    if (is_gif && gif_total_cs)
-        snprintf(s + strlen(s), sizeof s - strlen(s), " / %lu,%lu s", (unsigned long)(gif_total_cs / 100),
-                 (unsigned long)(gif_total_cs / 10 % 10));
+    char s[64] = "", t[16], total[24] = "";
+    if (view_ok && is_gif) {
+        fmt_seconds(t, sizeof t, gif_cs);
+        if (gif_total_cs) {
+            char tt[16];
+            fmt_seconds(tt, sizeof tt, gif_total_cs);
+            snprintf(total, sizeof total, " / %s", tt);
+        }
+        snprintf(s, sizeof s, "GIF %ux%u  image %lu  %s%s", img.w, img.h, (unsigned long)gif.frame + 1, t, total);
+    } else if (view_ok) {
+        snprintf(s, sizeof s, "PNG %ux%u  %lu Ko", img.w, img.h, (unsigned long)kib_ceil(sizes[current]));
+    }
     // Opaque text and fills around it, never over it: no blank flash between
     // two GIF frames. Rows INFO_Y..INFO_Y+INFO_H-1, just below the bezel.
     int w = gfx_text_width(s, 1), x = (DISP_W - w) / 2, top, h;
@@ -280,17 +280,22 @@ static void draw_view_button(const button_t *b) {
     ui_draw_button(&t, down);
 }
 
+// The image, its info line under the bezel (one scanout wait for both).
+static void draw_frame(void) {
+    draw_image();
+    draw_info();
+}
+
 static void draw_view_screen(void) {
     gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
     char title[80];
     snprintf(title, sizeof title, "%s/%s", folder, names[current]);
-    gfx_fill(0, 0, DISP_W, 28, C_PANEL);
+    gfx_fill(0, 0, DISP_W, TITLE_BAR_H, C_PANEL);
     gfx_text(12, 6, title, 1, C_FG, -1);
     snprintf(title, sizeof title, "%d / %d", current + 1, count);
-    gfx_text(DISP_W - 12 - gfx_text_width(title, 1), 6, title, 1, C_DIM, -1);
+    gfx_text_right(DISP_W - 12, 6, title, 1, C_DIM, -1);
     ui_draw_button(&view_back_btn, pressed == G_BACK);
-    draw_image();
-    draw_info();
+    draw_frame();
     for (int i = 0; i < N_VIEW; i++) draw_view_button(&view_btns[i]);
 }
 
@@ -315,8 +320,8 @@ static void open_current(uint32_t now) {
     confirm_until = 0;
     gif_cs = gif_total_cs = 0;
     char path[96];
-    snprintf(path, sizeof path, CAPTURE_ROOT "/%s/%s", folder, names[current]);
-    is_gif = ends_with(names[current], ".gif");
+    entry_path(path, sizeof path, names[current]);
+    is_gif = is_gif_name(names[current]);
     if (f_open(&vf, path, FA_READ) != FR_OK) {
         capture_failed();
         snprintf(view_err, sizeof view_err, "fichier illisible");
@@ -329,7 +334,7 @@ static void open_current(uint32_t now) {
             view_ok = true;
             playing = true;
             gif_cs = 0;
-            next_frame_ms = now + (gif.delay_cs < 2 ? 10 : gif.delay_cs) * 10;
+            next_frame_ms = now + gif_frame_ms();
         } else if (!view_err[0]) {
             snprintf(view_err, sizeof view_err, "GIF vide");
         }
@@ -346,7 +351,7 @@ static void open_current(uint32_t now) {
 static void delete_current(uint32_t now) {
     gallery_close();
     char path[96];
-    snprintf(path, sizeof path, CAPTURE_ROOT "/%s/%s", folder, names[current]);
+    entry_path(path, sizeof path, names[current]);
     if (f_unlink(path) != FR_OK) {
         buzzer_play(SND_ERR);
         snprintf(view_err, sizeof view_err, "suppression impossible");
@@ -360,7 +365,7 @@ static void delete_current(uint32_t now) {
     }
     count--;
     if (count == 0) { // folder now empty: remove it and go back to the dates
-        snprintf(path, sizeof path, CAPTURE_ROOT "/%s", folder);
+        entry_path(path, sizeof path, NULL);
         f_unlink(path);
         level = LV_FOLDERS;
         load_list();
@@ -372,22 +377,16 @@ static void delete_current(uint32_t now) {
 
 void gallery_tick(uint32_t now) {
     if (usbdisk_lent()) {
-        if ((int32_t)(now - usb_stats_drawn) >= 500) {
+        if (ms_since(now, usb_stats_drawn) >= 500) {
             usb_stats_drawn = now;
             draw_usb_stats();
         }
-        if (takeback_confirm_until && (int32_t)(now - takeback_confirm_until) >= 0) {
-            takeback_confirm_until = 0;
-            draw_usb_screen();
-        }
+        if (confirm_expired(&takeback_confirm_until, now)) draw_usb_screen();
         return;
     }
     if (level != LV_VIEW) return;
-    if (confirm_until && (int32_t)(now - confirm_until) >= 0) {
-        confirm_until = 0;
-        draw_view_button(&view_btns[N_VIEW - 1]);
-    }
-    if (!playing || !vf_open || (int32_t)(now - next_frame_ms) < 0) return;
+    if (confirm_expired(&confirm_until, now)) draw_view_button(&view_btns[N_VIEW - 1]);
+    if (!playing || !vf_open || !ms_reached(now, next_frame_ms)) return;
     int r = gif_next(&gif, view_err, sizeof view_err);
     if (r == 0) { // end: loop
         if (!gif_total_cs) gif_total_cs = gif_cs + gif.delay_cs;
@@ -400,15 +399,12 @@ void gallery_tick(uint32_t now) {
     if (r != 1) {
         view_ok = false;
         playing = false;
-        draw_image();
-        draw_info();
+        draw_frame();
         return;
     }
-    uint32_t d = gif.delay_cs < 2 ? 10 : gif.delay_cs; // browsers' rule for 0-1 cs
-    next_frame_ms += d * 10;
-    if ((int32_t)(now - next_frame_ms) > 500) next_frame_ms = now + d * 10; // too slow: resync
-    draw_image();
-    draw_info();
+    next_frame_ms += gif_frame_ms();
+    if (ms_since(now, next_frame_ms) > 500) next_frame_ms = now + gif_frame_ms(); // too slow: resync
+    draw_frame();
 }
 
 // -------------------------------------------------------------------- input
@@ -432,10 +428,8 @@ static int16_t hit(int x, int y) {
     }
     if (count && button_hit(&pgup_btn, x, y)) return G_PGUP;
     if (count && button_hit(&pgdn_btn, x, y)) return G_PGDN;
-    for (int r = 0; r < ROWS && first + r < count; r++) {
-        int y0 = ROW_Y + r * ROW_H;
-        if (y >= y0 && y < y0 + ROW_H - 6 && x >= 16 && x < DISP_W - 16) return (int16_t)(G_ROW0 + r);
-    }
+    for (int r = 0; r < ROWS && first + r < count; r++)
+        if (row_hit(ROW_Y + r * ROW_H, ROW_H - 6, x, y)) return (int16_t)(G_ROW0 + r);
     return G_NONE;
 }
 
@@ -469,11 +463,9 @@ bool gallery_touch(bool down, int x, int y, uint32_t now) {
     if (usbdisk_lent()) {
         if (id == G_BACK) return false; // leave the gallery, the card stays lent
         if (id == G_TAKEBACK) {
-            if (!takeback_confirm_until) {
-                takeback_confirm_until = now + 3000;
+            if (!confirm_tap(&takeback_confirm_until, now)) {
                 draw_usb_screen();
             } else {
-                takeback_confirm_until = 0;
                 usbdisk_take_back();
                 level = LV_FOLDERS;
                 load_list();
@@ -536,17 +528,14 @@ bool gallery_touch(bool down, int x, int y, uint32_t now) {
         gif_rewind(&gif);
         gif_cs = 0;
         if (gif_next(&gif, view_err, sizeof view_err) == 1) {
-            next_frame_ms = now + (gif.delay_cs < 2 ? 10 : gif.delay_cs) * 10;
-            draw_image();
-            draw_info();
+            next_frame_ms = now + gif_frame_ms();
+            draw_frame();
         }
         break;
-    case G_DELETE:
-        if (!confirm_until) {
-            confirm_until = now + 3000; // second tap within 3 s deletes
+    case G_DELETE: // second tap within 3 s deletes
+        if (!confirm_tap(&confirm_until, now)) {
             draw_view_button(&view_btns[N_VIEW - 1]);
         } else {
-            confirm_until = 0;
             delete_current(now);
             gallery_redraw();
         }
@@ -555,9 +544,7 @@ bool gallery_touch(bool down, int x, int y, uint32_t now) {
         if (id >= G_ROW0) {
             int i = first + id - G_ROW0;
             if (level == LV_FOLDERS) {
-                snprintf(folder, sizeof folder, "%s", names[i]);
-                level = LV_FILES;
-                load_list();
+                enter_folder(names[i]);
             } else {
                 level = LV_VIEW;
                 current = i;
@@ -577,10 +564,6 @@ void gallery_open(void) {
     pressed = G_NONE;
     load_list();
     // Single date folder: open it directly.
-    if (count == 1) {
-        snprintf(folder, sizeof folder, "%s", names[0]);
-        level = LV_FILES;
-        load_list();
-    }
+    if (count == 1) enter_folder(names[0]);
     gallery_redraw();
 }

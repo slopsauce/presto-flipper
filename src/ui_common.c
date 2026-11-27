@@ -1,6 +1,9 @@
 // Widgets shared by ui.c and gallery.c.
 #include "ui_common.h"
 
+#include <string.h>
+
+#include "display.h"
 #include "gfx.h"
 #include "rpc.h"
 
@@ -36,3 +39,34 @@ void ui_draw_button_colored(const button_t *b, bool down, uint8_t fg_up) {
 
 void ui_draw_button(const button_t *b, bool down) { ui_draw_button_colored(b, down, C_FG); }
 
+
+void ui_draw_row(int y, int h, bool down, const char *title, const char *right, uint8_t right_fg,
+                 const char *right2, uint8_t right2_fg) {
+    gfx_fill(ROW_X, y, ROW_W, h, down ? C_BTN_HI : C_PANEL);
+    gfx_text(ROW_X + 12, y + (h - 32) / 2, title, 2, down ? C_BG : C_FG, -1);
+    int xr = ROW_X + ROW_W - 12;
+    if (right && right2) {
+        gfx_text_right(xr, y + 8, right, 1, down ? C_BG : right_fg, -1);
+        gfx_text_right(xr, y + h - 26, right2, 1, down ? C_BG : right2_fg, -1);
+    } else if (right) {
+        gfx_text_right(xr, y + (h - 16) / 2, right, 1, down ? C_BG : right_fg, -1);
+    }
+}
+
+void ui_blit_scaled(int ox, int oy, int tw, int th, int sw, int sh, pixel_fn_t pixel, void *ctx, uint8_t c0,
+                    uint8_t c1) {
+    static uint16_t xmap[DISP_W];
+    static uint8_t line[DISP_W];
+    if (tw > DISP_W) tw = DISP_W;
+    for (int tx = 0; tx < tw; tx++) xmap[tx] = (uint16_t)((2 * tx + 1) * sw / (2 * tw));
+    uint8_t *fb = display_fb();
+    int built = -1;
+    for (int ty = 0; ty < th; ty++) {
+        int sy = (2 * ty + 1) * sh / (2 * th);
+        if (sy != built) {
+            for (int tx = 0; tx < tw; tx++) line[tx] = pixel(xmap[tx], sy, ctx) ? c1 : c0;
+            built = sy;
+        }
+        memcpy(fb + (oy + ty) * DISP_W + ox, line, (size_t)tw);
+    }
+}

@@ -129,3 +129,9 @@ int gfx_text_width(const char *s, int scale) {
 void gfx_text_centered(int x, int y, int w, const char *s, int scale, uint8_t fg, int bg) {
     gfx_text(x + (w - gfx_text_width(s, scale)) / 2, y, s, scale, fg, bg);
 }
+
+int gfx_text_right(int x_right, int y, const char *s, int scale, uint8_t fg, int bg) {
+    int x = x_right - gfx_text_width(s, scale);
+    gfx_text(x, y, s, scale, fg, bg);
+    return x;
+}
