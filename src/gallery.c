@@ -165,11 +165,11 @@ static void draw_list_screen(void) {
 }
 
 static void draw_usb_stats(void) {
-    uint32_t mb, rd, wr, err;
-    usbdisk_stats(&mb, &rd, &wr, &err);
+    uint32_t mb, rd, wr, err, hit;
+    usbdisk_stats(&mb, &rd, &wr, &err, &hit);
     char s[64];
-    snprintf(s, sizeof s, "%lu Mo  lus %lu Ko  écrits %lu Ko  erreurs %lu", (unsigned long)mb, (unsigned long)rd,
-             (unsigned long)wr, (unsigned long)err);
+    snprintf(s, sizeof s, "%lu Mo  lus %lu Ko (anticipés %lu%%)  écrits %lu Ko  err %lu", (unsigned long)mb,
+             (unsigned long)rd, (unsigned long)hit, (unsigned long)wr, (unsigned long)err);
     gfx_fill(0, 286, DISP_W, 20, C_BG);
     gfx_text_centered(0, 288, DISP_W, s, 1, err ? C_RED : C_DIM, -1);
 }

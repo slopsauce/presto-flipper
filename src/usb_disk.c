@@ -6,6 +6,7 @@
 #include "diskio.h"
 #include "screenshot.h"
 #include "tusb.h"
+#include "device/usbd_pvt.h" // usbd_defer_func
 
 uint32_t sd_sector_count(void);
 
@@ -15,7 +16,28 @@ static volatile bool lent;
 static volatile bool ejected;
 static volatile bool media_changed; // report UNIT ATTENTION once after lending
 static uint32_t sectors;
-static volatile uint32_t read_sectors, written_sectors, io_errors;
+static volatile uint32_t read_sectors, written_sectors, io_errors, prefetch_hits;
+
+// Read-ahead. TinyUSB asks for 4 KiB, then sends it: the USB IRQ copies the
+// packets while the task context is idle. We use that time to read the next
+// 4 KiB from the card (deferred function, run by tud_task), so SD and USB
+// overlap instead of alternating. macOS (FSKit msdos) reads the whole FAT
+// before mounting, with a 20 s timeout: ~15 MB on a 64 GB FAT32 card.
+#define PF_SECTORS (CFG_TUD_MSC_EP_BUFSIZE / 512)
+static uint8_t pf_buf[CFG_TUD_MSC_EP_BUFSIZE] __attribute__((aligned(4)));
+static uint32_t pf_lba, pf_next;
+static bool pf_valid, pf_pending;
+
+static void prefetch_task(void *param) {
+    (void)param;
+    pf_pending = false;
+    pf_valid = false;
+    if (!lent || pf_next + PF_SECTORS > sectors) return;
+    if (disk_read(0, pf_buf, pf_next, PF_SECTORS) == RES_OK) {
+        pf_lba = pf_next;
+        pf_valid = true;
+    }
+}
 
 usbdisk_result_t usbdisk_lend(void) {
     if (!tud_mounted()) return USBDISK_NO_HOST;
@@ -25,20 +47,25 @@ usbdisk_result_t usbdisk_lend(void) {
     if (!sectors) return USBDISK_NO_CARD;
     ejected = false;
     media_changed = true;
-    read_sectors = written_sectors = io_errors = 0;
+    read_sectors = written_sectors = io_errors = prefetch_hits = 0;
+    pf_valid = false;
     lent = true;
     return USBDISK_OK;
 }
 
 void usbdisk_take_back(void) {
     lent = false;
+    pf_valid = false;
     capture_release(); // the computer may have changed anything: remount fresh
 }
 
 bool usbdisk_lent(void) { return lent; }
 
-void usbdisk_stats(uint32_t *size_mb, uint32_t *read_kb, uint32_t *written_kb, uint32_t *errors) {
+void usbdisk_stats(uint32_t *size_mb, uint32_t *read_kb, uint32_t *written_kb, uint32_t *errors,
+                   uint32_t *hit_pct) {
     *size_mb = sectors / 2048;
+    uint32_t chunks = read_sectors / PF_SECTORS;
+    *hit_pct = chunks ? prefetch_hits * 100 / chunks : 0;
     *read_kb = read_sectors / 2;
     *written_kb = written_sectors / 2;
     *errors = io_errors;
@@ -103,11 +130,24 @@ bool tud_msc_prevent_allow_medium_removal_cb(uint8_t lun, uint8_t prohibit_remov
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buffer, uint32_t bufsize) {
     (void)lun;
     if (!lent || offset || bufsize % 512) return -1;
-    if (disk_read(0, buffer, lba, bufsize / 512) != RES_OK) {
+    uint32_t n = bufsize / 512;
+    if (pf_valid && lba == pf_lba && n <= PF_SECTORS) {
+        memcpy(buffer, pf_buf, bufsize);
+        prefetch_hits++;
+    } else if (disk_read(0, buffer, lba, n) != RES_OK) {
         io_errors++;
+        pf_valid = false;
         return -1;
     }
-    read_sectors += bufsize / 512;
+    read_sectors += n;
+    // Sequential reads (FAT scan, file copies): fetch what comes next while
+    // this buffer goes out over USB.
+    pf_valid = false;
+    pf_next = lba + n;
+    if (!pf_pending) {
+        pf_pending = true;
+        usbd_defer_func(prefetch_task, NULL, false);
+    }
     return (int32_t)bufsize;
 }
 
@@ -119,6 +159,7 @@ bool tud_msc_is_writable_cb(uint8_t lun) {
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buffer, uint32_t bufsize) {
     (void)lun;
     if (!lent || offset || bufsize % 512) return -1;
+    pf_valid = false; // may overlap the read-ahead buffer
     if (disk_write(0, buffer, lba, bufsize / 512) != RES_OK) {
         io_errors++;
         return -1;
