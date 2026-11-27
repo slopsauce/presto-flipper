@@ -179,6 +179,9 @@ static void draw_button(const button_t *b, bool down) {
 }
 
 static void draw_status_bar(void) {
+    // Redrawn every second (clock, REC counter): clear-then-draw is only safe
+    // once the scanout has left the bar (<= 1.6 ms wait, 28 rows).
+    display_wait_scan_outside(0, 28);
     gfx_fill(0, 0, DISP_W, 28, C_PANEL);
     char s[64];
     snprintf(s, sizeof s, "%s", fble_connected_name());
