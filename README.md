@@ -217,7 +217,7 @@ Par exemple, publier les appels à `furi_hal_speaker_start/stop` dans un message
 | `src/clock.c` | horloge réglée depuis le Flipper |
 | `third_party/fatfs` | FatFs R0.16 p2 (licence ChaN, de type BSD) |
 | `src/touch.c`, `src/buzzer.c`, `src/settings.c` (TLV BTstack) | |
-| `tools/genfont.py` | police 8×16 générée depuis DejaVu Sans Mono Bold |
+| `tools/genfont_flipper.py` | polices du Flipper (helvB08, HaxrCorp 4089 + accents composés) → `src/font_flipper.c` ; licences dans `tools/fonts/LICENSE-fonts.md` |
 
 ## À vérifier en premier sur la carte
 

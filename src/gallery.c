@@ -249,12 +249,14 @@ static void draw_info(void) {
                  (unsigned long)(gif_total_cs / 10 % 10));
     // Opaque text and fills around it, never over it: no blank flash between
     // two GIF frames. Rows INFO_Y..INFO_Y+INFO_H-1, just below the bezel.
-    int w = gfx_text_width(s, 1), x = (DISP_W - w) / 2;
+    int w = gfx_text_width(s, 1), x = (DISP_W - w) / 2, top, h;
+    gfx_text_box(1, &top, &h);
+    int ty = INFO_Y + 4; // text cell
     gfx_fill(0, INFO_Y, x, INFO_H, C_BG);
     gfx_fill(x + w, INFO_Y, DISP_W - x - w, INFO_H, C_BG);
-    gfx_fill(x, INFO_Y, w, 4, C_BG);
-    gfx_fill(x, INFO_Y + 20, w, INFO_H - 20, C_BG);
-    if (w) gfx_text(x, INFO_Y + 4, s, 1, C_DIM, C_BG);
+    gfx_fill(x, INFO_Y, w, ty + top - INFO_Y, C_BG);
+    gfx_fill(x, ty + top + h, w, INFO_Y + INFO_H - (ty + top + h), C_BG);
+    if (w) gfx_text(x, ty, s, 1, C_DIM, C_BG);
 }
 
 static void draw_view_button(const button_t *b) {

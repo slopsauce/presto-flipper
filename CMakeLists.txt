@@ -38,7 +38,7 @@ add_executable(presto_flipper
   src/display.c
   src/touch.c
   src/gfx.c
-  src/font8x16.c
+  src/font_flipper.c
   src/buzzer.c
   src/rpc.c
   src/flipper_ble.c
