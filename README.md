@@ -5,8 +5,11 @@ Flipper Zero, affiche son écran en ×3 et le pilote depuis l'écran tactile.
 Il fonctionne avec le firmware d'origine du Flipper : aucune app à installer.
 Il passe par le même canal que l'app mobile officielle.
 
-**État : compile, codec RPC testé sur hôte, mise en page vérifiée sur hôte.
-Jamais lancé sur la carte.**
+**État : fonctionne sur la carte** (Presto + Flipper Zero au firmware
+d'origine) : appairage, miroir, touches, captures PNG, vidéos GIF, galerie,
+batterie, LED, carte SD prêtée au Mac en clé USB.
+
+![Galerie rendue sur PC par les tests](docs/screens-host.png)
 
 ## Build
 
@@ -63,6 +66,7 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
   - lectures et écritures multi-blocs (CMD18/CMD25) par paquets de 4 Ko, SPI à 25 MHz : macOS vérifie la FAT (fsck) avant de monter, et abandonne si la carte est trop lente ;
   - au passage « absente » → « présente », le premier TEST UNIT READY renvoie UNIT ATTENTION (le support a changé), pour que macOS relise la carte et la monte ;
   - l'écran USB de la galerie affiche la taille de la carte, les Ko lus et écrits et les erreurs, rafraîchis toutes les 0,5 s.
+- **macOS et grosses cartes FAT32** : avant de monter, macOS (FSKit msdos) lit toute la FAT, avec un délai de 20 s. En USB full speed (12 Mbit/s), on mesure environ 650 Ko/s derrière un hub. Une carte de 64 Go formatée avec des clusters de 16 Ko a une FAT d'environ 15 Mo, soit environ 23 s : elle ne monte pas. Formatée avec des clusters de 64 Ko (`sudo newfs_msdos -F 32 -c 128 -v PRESTO /dev/rdiskNs1`), la FAT tombe à environ 4 Mo et le montage prend environ 6 s.
 
 ## Captures d'écran
 
@@ -221,10 +225,17 @@ Par exemple, publier les appels à `furi_hal_speaker_start/stop` dans un message
 | `src/touch.c`, `src/buzzer.c`, `src/settings.c` (TLV BTstack) | |
 | `tools/genfont_flipper.py` | polices du Flipper (helvB08, HaxrCorp 4089 + accents composés) → `src/font_flipper.c` ; licences dans `tools/fonts/LICENSE-fonts.md` |
 
-## À vérifier en premier sur la carte
+## Tests sur PC
 
-1. L'écran s'allume. Le palette mode n'a pas été testé dans cette version C.
-2. Le scan voit le Flipper.
-3. L'appairage par code aboutit. En cas d'échec, l'erreur s'affiche en rouge sur l'écran de scan avec le code SM.
-4. Les trames arrivent. Le statut affiche le MTU négocié, qui doit valoir 414.
-5. Le sens des orientations verticales (une app qui tourne l'écran).
+`tests/run.sh` compile les harnais (codec RPC, encodeurs PNG et GIF, lecteurs,
+galerie rendue sur PC), recrée une image SD FAT32 reproductible et affiche une
+empreinte par écran rendu et par fichier écrit, pour vérifier qu'un refactor
+ne change rien. Voir `tests/README.md`.
+
+## Licence
+
+Code sous licence MIT (`LICENSE`). Le driver d'écran porté de Pimoroni (MIT),
+le programme PIO ws2812 (BSD-3-Clause), FatFs et les polices du Flipper
+(X11, CC BY-SA 3.0) gardent leur licence : voir `THIRD_PARTY_NOTICES.md`.
+
+Projet indépendant, sans lien avec Flipper Devices, Pimoroni ou Raspberry Pi.

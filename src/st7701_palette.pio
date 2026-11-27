@@ -1,3 +1,4 @@
+; From pimoroni/presto drivers/st7701 (MIT, Pimoroni Ltd): see THIRD_PARTY_NOTICES.md.
 ; Program for decoding a 256 colour palette.  Takes an 8-bit index, and creates
 ; the memory address of the palette entry.
 ;

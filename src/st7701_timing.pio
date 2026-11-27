@@ -1,3 +1,4 @@
+; From pimoroni/presto drivers/st7701 (MIT, Pimoroni Ltd): see THIRD_PARTY_NOTICES.md.
 ; Set two sync pins and then wait for a number of cycles based on input word:
 ; 31: VSync
 ; 30: HSync
