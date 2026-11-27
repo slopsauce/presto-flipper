@@ -37,7 +37,7 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
 ## Barre d'état et voyant
 
 - **Barre d'état** : heure, batterie du Flipper (`Bat 87%`, `+` en charge), luminosité.
-  - la batterie est lue par le RPC `property_get` avec la clé `power.charge`, à la connexion puis toutes les 30 s.
+  - la batterie est lue par le RPC `property_get` avec la clé `pwrinfo.charge` (catégories du firmware : `devinfo`, `pwrinfo`, `pwrdebug`), à la connexion puis toutes les 30 s.
 - **LED** : les 7 SK6812 derrière l'écran (GPIO33, PIO `ws2812`) servent de voyant, avec une intensité qui suit la luminosité de l'écran.
 
 | État | Couleur |

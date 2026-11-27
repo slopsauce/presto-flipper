@@ -696,7 +696,7 @@ static void on_state(fble_state_t st, const char *detail) {
         send_rpc(buf, rpc_encode_start_screen_stream(buf, stream_cmd_id));
         // Set our clock from the Flipper RTC (used for the screenshot names).
         send_rpc(buf, rpc_encode_get_datetime(buf, command_id++));
-        send_rpc(buf, rpc_encode_property_get(buf, command_id++, "power.charge"));
+        send_rpc(buf, rpc_encode_property_get(buf, command_id++, "pwrinfo.charge"));
         battery_asked = now_ms();
         break;
     }
@@ -799,7 +799,7 @@ static void tick(btstack_timer_source_t *ts) {
         fble_tick(now);
         if (fble_state() == FBLE_READY && ms_since(now, battery_asked) >= BATTERY_POLL_MS) {
             uint8_t buf[RPC_MAX_ENCODED];
-            send_rpc(buf, rpc_encode_property_get(buf, command_id++, "power.charge"));
+            send_rpc(buf, rpc_encode_property_get(buf, command_id++, "pwrinfo.charge"));
             battery_asked = now;
         }
     }
