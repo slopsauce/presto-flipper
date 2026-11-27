@@ -101,10 +101,14 @@ static volatile bool frame_pending;
 static bool stream_started;
 static uint32_t command_id = 1, stream_cmd_id;
 
-static char status_msg[48];
+static char status_msg[64];
 static bool status_msg_error;
 static uint32_t status_msg_until, flash_until;
 static bool shot_long; // long press on the image = start recording
+// Frames overwritten before the UI tick could draw/encode them (Presto side
+// only: frames the Flipper itself skips are invisible, the RPC frame has no
+// sequence number). Reset when a recording starts.
+static uint32_t frames_dropped;
 static uint32_t last_rec_second = UINT32_MAX;
 static int last_minute = -1;
 
@@ -162,15 +166,18 @@ static void draw_button(const button_t *b, bool down) {
 
 static void draw_status_bar(void) {
     gfx_fill(0, 0, DISP_W, 28, C_PANEL);
-    char s[48];
+    char s[64];
     snprintf(s, sizeof s, "%s", fble_connected_name());
     gfx_fill(10, 9, 10, 10, C_GREEN);
     gfx_text(28, 6, s, 1, C_FG, -1);
     uint8_t color = C_DIM;
     if (gifrec_active()) {
         uint32_t el = gifrec_elapsed_ms(now_ms()) / 1000, max = GIFREC_MAX_MS / 1000;
-        snprintf(s, sizeof s, "REC %lu:%02lu / %lu:%02lu  %lu Ko", (unsigned long)(el / 60), (unsigned long)(el % 60),
-                 (unsigned long)(max / 60), (unsigned long)(max % 60), (unsigned long)(gifrec_bytes() / 1024));
+        int n = snprintf(s, sizeof s, "REC %lu:%02lu / %lu:%02lu  %lu Ko", (unsigned long)(el / 60),
+                         (unsigned long)(el % 60), (unsigned long)(max / 60), (unsigned long)(max % 60),
+                         (unsigned long)(gifrec_bytes() / 1024));
+        if (frames_dropped && n > 0 && (size_t)n < sizeof s)
+            snprintf(s + n, sizeof s - n, "  %lu perdue%s", (unsigned long)frames_dropped, frames_dropped > 1 ? "s" : "");
         color = C_RED;
         gfx_fill(DISP_W - 10 - gfx_text_width(s, 1) - 16, 9, 10, 10, C_RED);
     } else if (status_msg[0] && (int32_t)(now_ms() - status_msg_until) < 0) {
@@ -182,7 +189,8 @@ static void draw_status_bar(void) {
         if (clock_now(&dt)) snprintf(s, sizeof s, "%02u:%02u  Lum. %d/10  MTU %u", dt.hour, dt.minute, settings.brightness, fble_mtu());
         else snprintf(s, sizeof s, "Lum. %d/10  MTU %u", settings.brightness, fble_mtu());
     }
-    gfx_text(DISP_W - 10 - gfx_text_width(s, 1), 6, s, 1, color, -1);
+    // Opaque: a long message may run over the Flipper name on the left.
+    gfx_text(DISP_W - 10 - gfx_text_width(s, 1), 6, s, 1, color, C_PANEL);
 }
 
 static void draw_lcd(void) {
@@ -375,6 +383,7 @@ static void rec_start(void) {
     bool ok = gifrec_start(frame, frame_orientation, now_ms(), msg, sizeof msg);
     printf("gif: %s\n", msg);
     if (ok) {
+        frames_dropped = 0;
         buzzer_play(SND_REC_START);
         status_msg[0] = 0;
         dirty_status = true;
@@ -387,8 +396,12 @@ static void rec_start(void) {
 
 // Called when a recording ended, by the user or by itself (msg = result).
 static void rec_ended(bool ok, const char *msg) {
-    printf("gif: %s\n", msg);
-    show_status(msg, !ok);
+    char full[64];
+    if (frames_dropped) snprintf(full, sizeof full, "%s (%lu perdue%s)", msg, (unsigned long)frames_dropped,
+                                 frames_dropped > 1 ? "s" : "");
+    else snprintf(full, sizeof full, "%s", msg);
+    printf("gif: %s\n", full);
+    show_status(full, !ok);
     buzzer_play(ok ? SND_REC_STOP : SND_ERROR);
     if (screen == SCR_REMOTE) draw_rec_frame();
 }
@@ -572,7 +585,7 @@ static void on_state(fble_state_t st, const char *detail) {
         if (gifrec_active()) {
             char msg[48];
             bool ok = gifrec_stop(now_ms(), msg, sizeof msg);
-            printf("gif (link lost): %s\n", msg);
+            printf("gif (link lost): %s, %lu dropped\n", msg, (unsigned long)frames_dropped);
             if (!ok) buzzer_play(SND_ERROR);
         }
     }
@@ -585,6 +598,8 @@ static void on_devices(void) {
 
 static void on_frame(const uint8_t *data, size_t len, int orientation) {
     if (len != RPC_FRAME_BYTES) return;
+    // A different image still waiting for the tick is lost (latest wins).
+    if (frame_pending && memcmp(frame, data, len) != 0) frames_dropped++;
     memcpy(frame, data, len);
     frame_orientation = orientation;
     frame_pending = true;

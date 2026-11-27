@@ -51,7 +51,10 @@ Les logs sortent sur l'USB CDC (`printf`). L'UART n'est pas utilisable : GPIO1 =
 ## Vidéos (GIF animé)
 
 - **Commandes** : appui long sur l'image pour démarrer, toucher pour arrêter.
-- **Pendant l'enregistrement** : cadre rouge autour de l'écran, `REC 0:12 / 2:00  64 Ko` dans la barre d'état, sons de début et de fin.
+- **Pendant l'enregistrement** : cadre rouge autour de l'écran, `REC 0:12 / 2:00  64 Ko  3 perdues` dans la barre d'état, sons de début et de fin.
+- **Images perdues** : nombre de trames différentes écrasées avant d'avoir été encodées (on garde toujours la plus récente).
+  - il est remis à zéro à chaque enregistrement et rappelé dans le message de fin ;
+  - il ne compte que les pertes côté Presto : le Flipper saute lui aussi des trames quand la liaison est occupée, mais la trame RPC n'a pas de numéro de séquence pour le détecter.
 - **Fichier** : `/FlipperScreens/AAAA-MM-JJ/HH-MM-SS.gif`, à côté des captures. Lu en boucle, 512×256 (×4), ou 256×512 en portrait.
 - **Arrêt automatique** dans quatre cas :
   - 2 min (`GIFREC_MAX_MS`) ;
