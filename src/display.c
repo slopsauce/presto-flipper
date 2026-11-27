@@ -20,6 +20,7 @@
 #include "hardware/pio.h"
 #include "hardware/pwm.h"
 #include "hardware/spi.h"
+#include "pico/time.h"
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 
@@ -64,7 +65,7 @@ static uint st_dma, st_dma2, st_dma3, st_dma4;
 
 static uint16_t timing_row, timing_phase;
 static volatile bool waiting_for_vsync;
-static int display_row;
+static volatile int display_row;
 // Read by DMA channel st_dma2 as a 32-bit word.
 static const uint8_t *volatile next_line_addr;
 
@@ -376,4 +377,18 @@ void display_set_backlight(uint8_t level) {
 void __not_in_flash_func(display_wait_vsync)(void) {
     waiting_for_vsync = true;
     while (waiting_for_vsync) __wfe();
+}
+
+// Rows y0..y1-1 are about to be redrawn top to bottom, faster than the scanout
+// (~57 us per line at 35 Hz). That is tear-free as long as the scanout is not
+// inside the band when we start: either it has not reached it yet (we stay
+// ahead of it) or it has left it (we finish long before it comes back).
+void display_wait_scan_outside(int y0, int y1) {
+    absolute_time_t limit = make_timeout_time_ms(40);
+    for (;;) {
+        int r = display_row; // DISP_H during the vertical blanking
+        if (r < y0 - 2 || r >= y1) return;
+        if (time_reached(limit)) return; // scanout stopped: never block the UI
+        tight_loop_contents();
+    }
 }

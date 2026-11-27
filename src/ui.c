@@ -231,19 +231,25 @@ static void draw_lcd(void) {
     int lw = vertical ? 64 : 128, lh = vertical ? 128 : 64;
     int tw = vertical ? 96 : LCD_W, th = LCD_H; // x3, or x1.5 when vertical
     int ox = LCD_X + (LCD_W - tw) / 2, oy = LCD_Y;
+    static uint8_t xmap[LCD_W], line[LCD_W];
+    for (int tx = 0; tx < tw; tx++) xmap[tx] = (uint8_t)(tx * lw / tw);
+    // Wait for the scanout to leave the mirror, then redraw it in ~1 ms: each
+    // source row is expanded once and copied to its 2-3 screen rows.
+    display_wait_scan_outside(LCD_Y, LCD_Y + LCD_H);
     if (frame_orientation != drawn_orientation) {
         gfx_fill(LCD_X, LCD_Y, LCD_W, LCD_H, vertical ? C_BEZEL : C_LCD_OFF);
         drawn_orientation = frame_orientation;
     }
-    static uint8_t xmap[LCD_W];
-    for (int tx = 0; tx < tw; tx++) xmap[tx] = (uint8_t)(tx * lw / tw);
     uint8_t *fb = display_fb();
+    int built = -1;
     for (int ty = 0; ty < th; ty++) {
         int ly = ty * lh / th;
-        uint8_t *row = fb + (oy + ty) * DISP_W + ox;
-        for (int tx = 0; tx < tw; tx++) {
-            row[tx] = flipper_pixel(frame, xmap[tx], ly, frame_orientation) ? C_LCD_ON : C_LCD_OFF;
+        if (ly != built) {
+            for (int tx = 0; tx < tw; tx++)
+                line[tx] = flipper_pixel(frame, xmap[tx], ly, frame_orientation) ? C_LCD_ON : C_LCD_OFF;
+            built = ly;
         }
+        memcpy(fb + (oy + ty) * DISP_W + ox, line, (size_t)tw);
     }
 }
 

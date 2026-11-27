@@ -213,11 +213,17 @@ static void draw_image(void) {
     int ox = LCD_X + (LCD_W - tw) / 2, oy = LCD_Y + (LCD_H - th) / 2;
     static uint16_t xmap[LCD_W];
     for (int tx = 0; tx < tw; tx++) xmap[tx] = (uint16_t)((2 * tx + 1) * img.w / (2 * tw));
+    static uint8_t line[LCD_W];
     uint8_t *fb = display_fb();
+    int built = -1;
+    display_wait_scan_outside(LCD_Y - 6, LCD_Y + LCD_H + 6); // GIF playback: no tearing
     for (int ty = 0; ty < th; ty++) {
         int sy = (2 * ty + 1) * img.h / (2 * th);
-        uint8_t *row = fb + (oy + ty) * DISP_W + ox;
-        for (int tx = 0; tx < tw; tx++) row[tx] = bitimg_get(&img, xmap[tx], sy) ? C_IMG1 : C_IMG0;
+        if (sy != built) {
+            for (int tx = 0; tx < tw; tx++) line[tx] = bitimg_get(&img, xmap[tx], sy) ? C_IMG1 : C_IMG0;
+            built = sy;
+        }
+        memcpy(fb + (oy + ty) * DISP_W + ox, line, (size_t)tw);
     }
 }
 

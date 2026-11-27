@@ -19,3 +19,8 @@ void display_set_palette(uint8_t index, uint32_t rgb888);
 void display_set_backlight(uint8_t level);
 
 void display_wait_vsync(void);
+
+// Busy-waits (at most ~11 ms for a 192-row band) until the scanout is outside
+// rows [y0, y1), so that a fast top-to-bottom redraw of the band does not tear.
+// No double buffering: two 230 KB framebuffers do not fit in SRAM.
+void display_wait_scan_outside(int y0, int y1);
