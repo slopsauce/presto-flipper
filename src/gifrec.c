@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ms_since.h"
 #include "ff.h"
 #include "flipper_frame.h"
 #include "gif1.h"
@@ -30,7 +31,7 @@ static int pixel(int x, int y, void *ctx) {
 // Writes `pending`, displayed from pending_ms to end_ms. Delays are derived
 // from the total elapsed time so rounding never accumulates.
 static bool write_pending(uint32_t end_ms) {
-    uint32_t target_cs = (end_ms - start_ms) / 10;
+    uint32_t target_cs = ms_since(end_ms, start_ms) / 10;
     uint32_t delay = target_cs > written_cs ? target_cs - written_cs : 0;
     if (delay < 2) delay = 2; // browsers turn 0-1 cs into 10 cs
     if (delay > 65535) delay = 65535;
@@ -63,7 +64,7 @@ static bool finish(uint32_t now_ms, const char *why, char *msg, size_t msg_len) 
     if (!active) return false;
     active = false;
     uint32_t end = now_ms;
-    if (end - pending_ms < 100) end = pending_ms + 100; // last frame visible a bit
+    if (ms_since(end, pending_ms) < 100) end = pending_ms + 100; // last frame visible a bit
     bool ok = write_pending(end) && gif1_end(&gif);
     ok = (f_close(&file) == FR_OK) && ok;
     if (!ok) {
@@ -99,7 +100,7 @@ bool gifrec_start(const uint8_t *frame, int orientation, uint32_t now_ms, char *
 
 bool gifrec_tick(uint32_t now_ms, char *msg, size_t msg_len) {
     if (!active) return false;
-    if (now_ms - start_ms >= GIFREC_MAX_MS) {
+    if (ms_since(now_ms, start_ms) >= GIFREC_MAX_MS) {
         finish(now_ms, "max 2 min : ", msg, msg_len);
         return false;
     }
@@ -107,7 +108,7 @@ bool gifrec_tick(uint32_t now_ms, char *msg, size_t msg_len) {
         finish(now_ms, "max 16 Mo : ", msg, msg_len);
         return false;
     }
-    if (now_ms - last_sync_ms >= 5000) { // keep the FAT up to date if power is cut
+    if (ms_since(now_ms, last_sync_ms) >= 5000) { // keep the FAT up to date if power is cut
         f_sync(&file);
         last_sync_ms = now_ms;
     }
@@ -134,5 +135,5 @@ bool gifrec_frame(const uint8_t *frame, int orientation, uint32_t now_ms, char *
 
 bool gifrec_stop(uint32_t now_ms, char *msg, size_t msg_len) { return finish(now_ms, "", msg, msg_len); }
 bool gifrec_active(void) { return active; }
-uint32_t gifrec_elapsed_ms(uint32_t now_ms) { return active ? now_ms - start_ms : 0; }
+uint32_t gifrec_elapsed_ms(uint32_t now_ms) { return active ? ms_since(now_ms, start_ms) : 0; }
 uint32_t gifrec_bytes(void) { return gif.bytes; }

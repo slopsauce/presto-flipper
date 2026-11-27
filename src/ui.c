@@ -2,6 +2,7 @@
 // buttons). Everything here runs in the BTstack run loop context (a 10 ms
 // timer), so calling BTstack from here is safe.
 
+#include "ms_since.h"
 #include "ui.h"
 
 #include <stdio.h>
@@ -448,15 +449,16 @@ static void rec_stop(void) {
     rec_ended(ok, msg);
 }
 
-static void on_press(int16_t id) {
+// `now` is the tick's timestamp, the same one the long-press checks use.
+static void on_press(int16_t id, uint32_t now) {
     if (settings.key_clicks && id != B_SHOT) buzzer_play(SND_CLICK);
     if (id == B_SHOT) {
-        press_t0 = now_ms();
+        press_t0 = now;
         shot_long = false;
     }
     if (id >= B_UP && id <= B_BACK) {
         send_key(id, RPC_IN_PRESS);
-        press_t0 = now_ms();
+        press_t0 = now;
         long_sent = false;
     }
 }
@@ -558,7 +560,7 @@ static void handle_touch(uint32_t now) {
         pressed = hit_test(t.x, t.y);
         if (pressed != B_NONE) {
             redraw_button(pressed, true);
-            on_press(pressed);
+            on_press(pressed, now);
         }
     } else if (!t.down && touch_was_down && pressed != B_NONE) {
         int16_t id = pressed;
@@ -570,7 +572,7 @@ static void handle_touch(uint32_t now) {
 
     if (pressed == B_SHOT && !shot_long && !gifrec_active()) {
         // Progress bar in the bottom bezel: fills up until the recording starts.
-        uint32_t held = now - press_t0;
+        uint32_t held = ms_since(now, press_t0);
         int w = held >= REC_PRESS_MS ? LCD_W : (int)(held * LCD_W / REC_PRESS_MS);
         if (held > 120) gfx_fill(LCD_X, LCD_Y + LCD_H + 1, w, 4, C_RED);
         if (held >= REC_PRESS_MS) {
@@ -583,7 +585,7 @@ static void handle_touch(uint32_t now) {
 
     // Flipper timing: Long after 300 ms, then Repeat every 150 ms.
     if (pressed >= B_UP && pressed <= B_BACK && screen == SCR_REMOTE) {
-        if (!long_sent && now - press_t0 >= LONG_PRESS_MS) {
+        if (!long_sent && ms_since(now, press_t0) >= LONG_PRESS_MS) {
             send_key(pressed, RPC_IN_LONG);
             long_sent = true;
             next_repeat = now + 150;
@@ -747,7 +749,7 @@ static void tick(btstack_timer_source_t *ts) {
     uint32_t now = now_ms();
     handle_touch(now);
 
-    if (now - last_slow_tick >= 100) {
+    if (ms_since(now, last_slow_tick) >= 100) {
         last_slow_tick = now;
         fble_tick(now);
     }

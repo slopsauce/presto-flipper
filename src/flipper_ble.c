@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ms_since.h"
 #include "pico/time.h"
 
 // ---------------------------------------------------------------------------
@@ -518,9 +519,9 @@ void fble_tick(uint32_t now) {
     // comes while we have data waiting, assume the (idle) buffer is empty.
     if (state == FBLE_READY && credit == 0 && txq_len) {
         if (!stall_since_ms) stall_since_ms = now ? now : 1;
-        else if (now - stall_since_ms > FLOW_STALL_MS) {
+        else if (ms_since(now, stall_since_ms) > FLOW_STALL_MS) {
             flow_stalls++;
-            printf("flow control stalled %lu ms, assuming %u bytes free\n", (unsigned long)(now - stall_since_ms),
+            printf("flow control stalled %lu ms, assuming %u bytes free\n", (unsigned long)ms_since(now, stall_since_ms),
                    FLIPPER_RPC_BUFFER);
             credit = FLIPPER_RPC_BUFFER;
             stall_since_ms = 0;
@@ -534,7 +535,7 @@ void fble_tick(uint32_t now) {
     bool changed = false;
     for (int i = 0; i < device_count;) {
         bool busy = state != FBLE_SCANNING && i == connecting_index;
-        if (!busy && now - devices[i].last_seen_ms > DEVICE_EXPIRY_MS) {
+        if (!busy && ms_since(now, devices[i].last_seen_ms) > DEVICE_EXPIRY_MS) {
             devices[i] = devices[--device_count];
             if (connecting_index == device_count) connecting_index = i;
             changed = true;
@@ -544,7 +545,7 @@ void fble_tick(uint32_t now) {
     }
     if (changed && cb && cb->on_devices) cb->on_devices();
 
-    uint32_t age = now - state_since_ms;
+    uint32_t age = ms_since(now, state_since_ms);
     if (state == FBLE_CONNECTING && age > CONNECT_TIMEOUT_MS) {
         no_auto_until_ms = now + 5000;
         gap_connect_cancel();
