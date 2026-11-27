@@ -10,7 +10,15 @@ pairing, mirror, keys, PNG screenshots, GIF recordings, gallery, battery
 level, status LEDs, and the SD card lent to a computer as a USB drive.
 The on-screen UI is in French.
 
-![Gallery, rendered on a PC by the tests](docs/screens-host.png)
+<p align="center">
+  <img src="docs/recording.gif" width="512" alt="Animated GIF recorded by the Presto: the Flipper's desktop animation"><br>
+  <em>A GIF recorded by the Presto from the Flipper's screen (×4, real frame delays)</em>
+</p>
+<p align="center">
+  <img src="docs/capture-desktop.png" height="256" alt="PNG screenshot of the Flipper desktop">
+  <img src="docs/capture-tv-remote.png" height="256" alt="PNG screenshot of the Flipper TV remote, in portrait">
+  <br><em>PNG screenshots taken by the Presto, landscape and portrait</em>
+</p>
 
 ## Build
 
@@ -145,6 +153,11 @@ GPIO1 is D0 of the display.
     hashing, 16 KB of RAM).
 
 ## Gallery
+
+![The gallery: file list, GIF playback, portrait capture](docs/gallery.png)
+
+*Rendered on a PC by the firmware's own gallery code, from the captures above
+(`docs/make_screens.sh`).*
 
 - **Navigation**: dated folders, then files, newest first, 6 per page.
   - a single folder opens directly;
@@ -281,6 +294,7 @@ calls in a new RPC message.
 | `src/font_flipper.c` | generated fonts |
 | `third_party/fatfs` | FatFs R0.16 p2 (ChaN licence, BSD-style) |
 | `src/touch.c`, `src/buzzer.c`, `src/settings.c` (BTstack TLV) | |
+| `docs/make_screens.sh`, `tests/showcase_host.c` | regenerate `docs/gallery.png` from the captures in `docs/` |
 | `tools/genfont_flipper.py` | Flipper fonts (helvB08, HaxrCorp 4089 + composed accents) → `src/font_flipper.c`; licences in `tools/fonts/LICENSE-fonts.md` |
 
 ## Tests on a PC
