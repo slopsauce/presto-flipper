@@ -4,8 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef int (*png1_pixel_fn)(int x, int y, void *ctx); // returns 0 or 1
-typedef bool (*png1_write_fn)(const uint8_t *data, uint32_t len, void *ctx);
+#include "util.h"
 
-bool png1_write(int w, int h, uint32_t rgb0, uint32_t rgb1, png1_pixel_fn pixel, void *pixel_ctx,
-                png1_write_fn write, void *write_ctx);
+bool png1_write(int w, int h, uint32_t rgb0, uint32_t rgb1, pixel_fn_t pixel, void *pixel_ctx,
+                write_fn_t write, void *write_ctx);

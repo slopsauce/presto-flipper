@@ -3,12 +3,12 @@
 #include <string.h>
 
 #include "ff.h"
+#include "sd_spi.h"
 #include "diskio.h"
 #include "screenshot.h"
 #include "tusb.h"
 #include "device/usbd_pvt.h" // usbd_defer_func
 
-uint32_t sd_sector_count(void);
 
 // Written from the async context (UI), read from the USB background IRQ.
 // Both run at low priority on core 0 and never preempt each other.

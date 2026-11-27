@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "ms_since.h"
+#include "util.h"
 #include "ff.h"
 #include "flipper_frame.h"
 #include "gif1.h"
@@ -19,15 +19,6 @@ static uint8_t pending[RPC_FRAME_BYTES]; // shown since pending_ms, not written 
 static uint8_t shown[RPC_FRAME_BYTES];   // what the GIF canvas shows so far
 static bool have_shown;
 
-typedef struct {
-    const uint8_t *buf;
-} src_t;
-
-static int pixel(int x, int y, void *ctx) {
-    const src_t *s = ctx;
-    return flipper_pixel(s->buf, x / GIFREC_SCALE, y / GIFREC_SCALE, orient);
-}
-
 // Writes `pending`, displayed from pending_ms to end_ms. Delays are derived
 // from the total elapsed time so rounding never accumulates.
 static bool write_pending(uint32_t end_ms) {
@@ -37,8 +28,8 @@ static bool write_pending(uint32_t end_ms) {
     if (delay > 65535) delay = 65535;
     written_cs += delay;
 
-    bool vertical = flipper_vertical(orient);
-    int lw = vertical ? 64 : 128, lh = vertical ? 128 : 64;
+    int lw, lh;
+    flipper_size(orient, &lw, &lh);
     int x0 = 0, y0 = 0, x1 = lw - 1, y1 = lh - 1;
     if (have_shown) { // bounding box of the changed pixels
         x0 = lw; y0 = lh; x1 = -1; y1 = -1;
@@ -52,9 +43,10 @@ static bool write_pending(uint32_t end_ms) {
                 }
         if (x1 < 0) x0 = x1 = y0 = y1 = 0; // unchanged: 1 pixel, same value
     }
-    src_t s = {pending};
+    flipper_src_t src = {pending, orient, GIFREC_SCALE};
     const int S = GIFREC_SCALE;
-    bool ok = gif1_frame(&gif, x0 * S, y0 * S, (x1 - x0 + 1) * S, (y1 - y0 + 1) * S, (uint16_t)delay, pixel, &s);
+    bool ok = gif1_frame(&gif, x0 * S, y0 * S, (x1 - x0 + 1) * S, (y1 - y0 + 1) * S, (uint16_t)delay,
+                         flipper_src_pixel, &src);
     memcpy(shown, pending, sizeof shown);
     have_shown = true;
     return ok;
@@ -80,15 +72,11 @@ bool gifrec_start(const uint8_t *frame, int orientation, uint32_t now_ms, char *
     if (active) return true;
     if (!capture_open(&file, "gif", path, sizeof path, msg, msg_len)) return false;
     orient = orientation;
-    bool vertical = flipper_vertical(orient);
-    if (!gif1_begin(&gif, (vertical ? 64 : 128) * GIFREC_SCALE, (vertical ? 128 : 64) * GIFREC_SCALE,
-                    FLIPPER_LCD_OFF_RGB, FLIPPER_LCD_ON_RGB, capture_write, &file)) {
-        f_close(&file);
-        f_unlink(path);
-        capture_failed();
-        snprintf(msg, msg_len, "erreur d'écriture SD");
-        return false;
-    }
+    int w, h;
+    flipper_size(orient, &w, &h);
+    if (!gif1_begin(&gif, w * GIFREC_SCALE, h * GIFREC_SCALE, FLIPPER_LCD_OFF_RGB, FLIPPER_LCD_ON_RGB,
+                    capture_write, &file))
+        return capture_abort(&file, path, msg, msg_len);
     memcpy(pending, frame, sizeof pending);
     have_shown = false;
     start_ms = pending_ms = last_sync_ms = now_ms;

@@ -10,12 +10,6 @@ uint8_t *display_fb(void) { return fb; }
 void display_wait_scan_outside(int y0, int y1) { (void)y0; (void)y1; }
 void display_set_palette(uint8_t i, uint32_t c) { pal[i] = c; }
 void buzzer_play(const note_t *n) {}
-void ui_draw_button_colored(const button_t *b, bool down, uint8_t fg) {
-    gfx_fill(b->x, b->y, b->w, b->h, down ? C_BTN_HI : C_BTN);
-    gfx_frame(b->x, b->y, b->w, b->h, 2, C_BEZEL);
-    if (b->label) { int s = gfx_text_width(b->label, 2) <= b->w - 8 ? 2 : 1; gfx_text_centered(b->x, b->y + b->h / 2 - 8 * s, b->w, b->label, s, down ? C_BG : fg, -1); }
-}
-void ui_draw_button(const button_t *b, bool d) { ui_draw_button_colored(b, d, C_FG); }
 static void dump(const char *name) {
     FILE *f = fopen(name, "wb"); fprintf(f, "P6 480 480 255\n");
     for (int i = 0; i < 480 * 480; i++) { uint32_t c = pal[fb[i]]; fputc(c >> 16, f); fputc((c >> 8) & 255, f); fputc(c & 255, f); }

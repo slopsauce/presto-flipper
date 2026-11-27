@@ -17,6 +17,9 @@
 bool capture_open(FIL *f, const char *ext, char *path, size_t path_len, char *msg, size_t msg_len);
 bool capture_write(const uint8_t *data, uint32_t len, void *fil); // for png1/gif1
 const char *capture_short_path(const char *path);
+// Write error on a file from capture_open(): closes and deletes it, forces a
+// remount, sets msg. Returns false (for `return capture_abort(...)`).
+bool capture_abort(FIL *f, const char *path, char *msg, size_t msg_len);
 void capture_failed(void); // forces a remount next time
 bool capture_mount(void);  // for readers (gallery); retries once
 void capture_release(void); // unmount (card lent over USB, or taken back)

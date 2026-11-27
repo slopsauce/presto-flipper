@@ -7,11 +7,10 @@
 #include "ff.h"
 #include "flipper_frame.h"
 #include "png1.h"
+#include "sd_spi.h"
 #include "usb_disk.h"
 
-#define ROOT "/FlipperScreens"
-
-void sd_forget(void);
+static const char LENT_MSG[] = "carte SD prêtée à l'ordinateur";
 
 static FATFS fs;
 static bool mounted;
@@ -36,27 +35,19 @@ DWORD get_fattime(void) {
            (DWORD)dt.hour << 11 | (DWORD)dt.minute << 5 | (DWORD)(dt.second / 2);
 }
 
-typedef struct {
-    const uint8_t *frame;
-    int orientation;
-} src_t;
-
-static int pixel(int x, int y, void *ctx) {
-    const src_t *s = ctx;
-    return flipper_pixel(s->frame, x / SCREENSHOT_SCALE, y / SCREENSHOT_SCALE, s->orientation);
-}
-
 static bool exists(const char *path) {
     FILINFO fi;
     return f_stat(path, &fi) == FR_OK;
 }
 
+static bool ensure_dir(const char *path) { return f_mkdir(path) == FR_OK || exists(path); }
+
 static bool make_path(char *path, size_t n, char *dir, size_t dn, const char *ext) {
     clock_dt_t dt;
-    if (f_mkdir(ROOT) != FR_OK && !exists(ROOT)) return false;
+    if (!ensure_dir(CAPTURE_ROOT)) return false;
     if (clock_now(&dt)) {
-        snprintf(dir, dn, ROOT "/%04u-%02u-%02u", dt.year, dt.month, dt.day);
-        if (f_mkdir(dir) != FR_OK && !exists(dir)) return false;
+        snprintf(dir, dn, CAPTURE_ROOT "/%04u-%02u-%02u", dt.year, dt.month, dt.day);
+        if (!ensure_dir(dir)) return false;
         for (int i = 1; i < 100; i++) {
             if (i == 1) snprintf(path, n, "%s/%02u-%02u-%02u.%s", dir, dt.hour, dt.minute, dt.second, ext);
             else snprintf(path, n, "%s/%02u-%02u-%02u-%d.%s", dir, dt.hour, dt.minute, dt.second, i, ext);
@@ -64,8 +55,8 @@ static bool make_path(char *path, size_t n, char *dir, size_t dn, const char *ex
         }
         return false;
     }
-    snprintf(dir, dn, ROOT "/sans-date");
-    if (f_mkdir(dir) != FR_OK && !exists(dir)) return false;
+    snprintf(dir, dn, CAPTURE_ROOT "/sans-date");
+    if (!ensure_dir(dir)) return false;
     for (int i = 1; i < 10000; i++) {
         snprintf(path, n, "%s/capture-%04d.%s", dir, i, ext);
         if (!exists(path)) return true;
@@ -75,7 +66,7 @@ static bool make_path(char *path, size_t n, char *dir, size_t dn, const char *ex
 
 bool capture_open(FIL *f, const char *ext, char *path, size_t pn, char *msg, size_t msg_len) {
     if (usbdisk_lent()) { // never touch the card (nor reset its driver) while lent
-        snprintf(msg, msg_len, "carte SD prêtée à l'ordinateur");
+        snprintf(msg, msg_len, "%s", LENT_MSG);
         return false;
     }
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -89,7 +80,7 @@ bool capture_open(FIL *f, const char *ext, char *path, size_t pn, char *msg, siz
                 return false;
             }
         } else if (usbdisk_lent()) {
-            snprintf(msg, msg_len, "carte SD prêtée à l'ordinateur");
+            snprintf(msg, msg_len, "%s", LENT_MSG);
             return false;
         } else if (attempt) {
             snprintf(msg, msg_len, "pas de carte SD lisible");
@@ -105,7 +96,15 @@ bool capture_write(const uint8_t *d, uint32_t len, void *ctx) {
     return f_write((FIL *)ctx, d, len, &bw) == FR_OK && bw == len;
 }
 
-const char *capture_short_path(const char *path) { return path + sizeof ROOT; } // drop "/FlipperScreens/"
+const char *capture_short_path(const char *path) { return path + sizeof CAPTURE_ROOT; } // drop "/FlipperScreens/"
+
+bool capture_abort(FIL *f, const char *path, char *msg, size_t msg_len) {
+    f_close(f); // harmless if already closed (FatFs rejects the stale object)
+    f_unlink(path);
+    capture_failed();
+    snprintf(msg, msg_len, "erreur d'écriture SD");
+    return false;
+}
 
 void capture_failed(void) {
     if (!usbdisk_lent()) unmount();
@@ -127,17 +126,13 @@ bool screenshot_save(const uint8_t *frame, int orientation, char *msg, size_t ms
     char path[80];
     FIL f;
     if (!capture_open(&f, "png", path, sizeof path, msg, msg_len)) return false;
-    src_t s = {frame, orientation};
-    bool vertical = flipper_vertical(orientation);
-    int w = (vertical ? 64 : 128) * SCREENSHOT_SCALE, h = (vertical ? 128 : 64) * SCREENSHOT_SCALE;
-    bool ok = png1_write(w, h, FLIPPER_LCD_OFF_RGB, FLIPPER_LCD_ON_RGB, pixel, &s, capture_write, &f);
+    flipper_src_t src = {frame, orientation, SCREENSHOT_SCALE};
+    int w, h;
+    flipper_size(orientation, &w, &h);
+    bool ok = png1_write(w * SCREENSHOT_SCALE, h * SCREENSHOT_SCALE, FLIPPER_LCD_OFF_RGB, FLIPPER_LCD_ON_RGB,
+                         flipper_src_pixel, &src, capture_write, &f);
     ok = (f_close(&f) == FR_OK) && ok;
-    if (!ok) {
-        f_unlink(path);
-        capture_failed();
-        snprintf(msg, msg_len, "erreur d'écriture SD");
-        return false;
-    }
+    if (!ok) return capture_abort(&f, path, msg, msg_len);
     snprintf(msg, msg_len, "%s", capture_short_path(path));
     return true;
 }

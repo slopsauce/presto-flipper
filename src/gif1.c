@@ -65,7 +65,7 @@ static void emit(gif1_t *g, uint32_t code, int width) {
     }
 }
 
-bool gif1_begin(gif1_t *g, int w, int h, uint32_t rgb0, uint32_t rgb1, gif1_write_fn write, void *ctx) {
+bool gif1_begin(gif1_t *g, int w, int h, uint32_t rgb0, uint32_t rgb1, write_fn_t write, void *ctx) {
     g->write = write;
     g->ctx = ctx;
     g->ok = true;
@@ -87,7 +87,7 @@ bool gif1_begin(gif1_t *g, int w, int h, uint32_t rgb0, uint32_t rgb1, gif1_writ
     return g->ok;
 }
 
-bool gif1_frame(gif1_t *g, int x, int y, int w, int h, uint16_t delay_cs, gif1_pixel_fn pixel, void *pctx) {
+bool gif1_frame(gif1_t *g, int x, int y, int w, int h, uint16_t delay_cs, pixel_fn_t pixel, void *pctx) {
     // Graphic Control Extension: disposal 1 (keep), no transparency
     const uint8_t gce[8] = {0x21, 0xf9, 4, 1 << 2, (uint8_t)delay_cs, (uint8_t)(delay_cs >> 8), 0, 0};
     raw(g, gce, 8);

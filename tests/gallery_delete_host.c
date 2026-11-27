@@ -11,8 +11,6 @@ uint8_t *display_fb(void) { return fb; }
 void display_wait_scan_outside(int y0, int y1) { (void)y0; (void)y1; }
 void display_set_palette(uint8_t i, uint32_t c) {}
 void buzzer_play(const note_t *n) {}
-void ui_draw_button_colored(const button_t *b, bool down, uint8_t fg) {}
-void ui_draw_button(const button_t *b, bool d) {}
 static FATFS fs; static bool m;
 bool capture_mount(void) { if (!m) m = f_mount(&fs, "", 1) == FR_OK; return m; }
 void capture_failed(void) {}

@@ -26,3 +26,21 @@ static inline int flipper_pixel(const uint8_t *buf, int lx, int ly, int orientat
     }
     return (buf[px + (py >> 3) * 128] >> (py & 7)) & 1;
 }
+
+// Logical size as the user sees it: 128x64, or 64x128 when vertical.
+static inline void flipper_size(int orientation, int *w, int *h) {
+    bool v = flipper_vertical(orientation);
+    *w = v ? 64 : 128;
+    *h = v ? 128 : 64;
+}
+
+// A frame as a pixel_fn_t source, enlarged `scale` times (nearest neighbour).
+typedef struct {
+    const uint8_t *frame;
+    int orientation, scale;
+} flipper_src_t;
+
+static inline int flipper_src_pixel(int x, int y, void *ctx) {
+    const flipper_src_t *s = (const flipper_src_t *)ctx;
+    return flipper_pixel(s->frame, x / s->scale, y / s->scale, s->orientation);
+}

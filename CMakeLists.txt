@@ -44,6 +44,7 @@ add_executable(presto_flipper
   src/flipper_ble.c
   src/settings.c
   src/ui.c
+  src/ui_common.c
   src/clock.c
   src/png1.c
   src/gif1.c

@@ -3,7 +3,7 @@
 #include <string.h>
 
 typedef struct {
-    png1_write_fn write;
+    write_fn_t write;
     void *ctx;
     uint32_t crc;
     bool ok;
@@ -54,8 +54,8 @@ static void chunk_begin(out_t *o, const char *type, uint32_t len) {
 
 static void chunk_end(out_t *o) { put_u32(o, o->crc ^ 0xffffffff, false); }
 
-bool png1_write(int w, int h, uint32_t rgb0, uint32_t rgb1, png1_pixel_fn pixel, void *pctx,
-                png1_write_fn write, void *wctx) {
+bool png1_write(int w, int h, uint32_t rgb0, uint32_t rgb1, pixel_fn_t pixel, void *pctx,
+                write_fn_t write, void *wctx) {
     out_t o = {.write = write, .ctx = wctx, .ok = true};
     static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
     put(&o, sig, 8, false);

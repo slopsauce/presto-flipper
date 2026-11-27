@@ -8,7 +8,7 @@ S=../src F=../third_party/fatfs B=build
 mkdir -p $B
 CC="gcc -O1 -w -I$S -I$F -I."
 FAT="$F/ff.c $F/ffunicode.c host_disk.c host_stubs.c"
-GFX="$S/gfx.c $S/font_flipper.c"
+GFX="$S/gfx.c $S/font_flipper.c $S/ui_common.c"
 $CC -o $B/rpc rpc_harness.c $S/rpc.c
 $CC -o $B/gif1 gif1_roundtrip.c $S/gif1.c
 $CC -o $B/gallery gallery_host.c $S/gallery.c $S/imgread.c $GFX $FAT
