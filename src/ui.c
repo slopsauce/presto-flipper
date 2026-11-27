@@ -268,16 +268,52 @@ static void draw_remote(void) {
     for (int i = 0; i < N_REMOTE; i++) draw_button(&remote_buttons[i], remote_buttons[i].id == pressed);
 }
 
-static void draw_list(void) {
+// What the list shows, apart from the RSSI: a change is drawn at once.
+static uint32_t list_layout_hash(const fble_device_t *d, int n) {
+    uint32_t h = 2166136261u;
+#define MIX(v) (h = (h ^ (uint32_t)(v)) * 16777619u)
+    MIX(n);
+    MIX(pressed);
+    for (int i = 0; i < n && i < LIST_ROWS; i++) {
+        for (const char *c = d[i].name; *c; c++) MIX(*c);
+        MIX(d[i].bonded);
+    }
+#undef MIX
+    return h;
+}
+
+// Called on every advertising report (several per second). Redraws only what
+// changed the picture, RSSI at most once a second, and only once the scanout
+// has left the list: no flicker from the clear-then-draw.
+static void draw_list(bool force, uint32_t now) {
+    static uint32_t drawn_layout, drawn_ms;
+    static int8_t drawn_rssi[LIST_ROWS];
     int n;
     const fble_device_t *d = fble_devices(&n);
-    gfx_fill(0, LIST_Y, DISP_W, LIST_ROWS * ROW_H, C_BG);
+    uint32_t layout = list_layout_hash(d, n);
+    bool rssi_changed = false;
+    for (int i = 0; i < n && i < LIST_ROWS; i++) rssi_changed |= d[i].rssi != drawn_rssi[i];
+    if (!force && layout == drawn_layout && (!rssi_changed || ms_since(now, drawn_ms) < 1000)) return;
+    drawn_layout = layout;
+    drawn_ms = now;
+    for (int i = 0; i < n && i < LIST_ROWS; i++) drawn_rssi[i] = d[i].rssi;
+
+    display_wait_scan_outside(LIST_Y, LIST_Y + LIST_ROWS * ROW_H);
+    int shown = n < LIST_ROWS ? n : LIST_ROWS;
+    // Background only where no row is drawn (gaps and unused rows).
+    for (int i = 0; i < shown; i++) {
+        int y = LIST_Y + i * ROW_H;
+        gfx_fill(0, y, 16, ROW_H, C_BG);
+        gfx_fill(DISP_W - 16, y, 16, ROW_H, C_BG);
+        gfx_fill(16, y + ROW_H - 6, DISP_W - 32, 6, C_BG);
+    }
+    gfx_fill(0, LIST_Y + shown * ROW_H, DISP_W, (LIST_ROWS - shown) * ROW_H, C_BG);
     if (n == 0) {
         gfx_text_centered(0, LIST_Y + 20, DISP_W, "Aucun Flipper visible.", 1, C_DIM, -1);
         gfx_text_centered(0, LIST_Y + 44, DISP_W, "Sur le Flipper : Bluetooth activé,", 1, C_DIM, -1);
         gfx_text_centered(0, LIST_Y + 62, DISP_W, "et pas connecté à un téléphone.", 1, C_DIM, -1);
     }
-    for (int i = 0; i < n && i < LIST_ROWS; i++) {
+    for (int i = 0; i < shown; i++) {
         int y = LIST_Y + i * ROW_H;
         bool down = pressed == B_DEV0 + i;
         gfx_fill(16, y, DISP_W - 32, ROW_H - 6, down ? C_BTN_HI : C_PANEL);
@@ -293,7 +329,7 @@ static void draw_scan(void) {
     gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
     gfx_text_centered(0, 18, DISP_W, "Presto <> Flipper", 2, C_ACCENT, -1);
     gfx_text_centered(0, 60, DISP_W, "Touchez un Flipper pour vous connecter", 1, C_DIM, -1);
-    draw_list();
+    draw_list(true, now_ms());
     if (last_error[0]) gfx_text_centered(0, 364, DISP_W, last_error, 1, C_RED, -1);
     if (fble_has_bond()) draw_button(&forget_button, pressed == B_FORGET);
     draw_button(&scan_gallery_button, pressed == B_GALLERY);
@@ -835,7 +871,7 @@ static void tick(btstack_timer_source_t *ts) {
     if (dirty_full) redraw();
     if (screen == SCR_GALLERY) gallery_tick(now);
     if (screen == SCR_SCAN && dirty_list) {
-        draw_list();
+        draw_list(false, now);
         dirty_list = false;
     }
     if (screen == SCR_REMOTE) {
