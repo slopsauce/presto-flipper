@@ -14,7 +14,7 @@
 #define CFG_TUD_CDC_EP_BUFSIZE 64
 
 #define CFG_TUD_MSC 1
-#define CFG_TUD_MSC_EP_BUFSIZE 4096 // 8 sectors per transfer callback
+#define CFG_TUD_MSC_EP_BUFSIZE 16384 // 32 sectors per callback: fewer gaps between USB transfers
 
 #define CFG_TUD_VENDOR 0 // the reset interface uses its own driver (pico_usb_reset)
 
