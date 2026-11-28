@@ -408,6 +408,8 @@ static void send_rpc(const uint8_t *buf, size_t len) {
 
 // Encodes and sends one request with the next command id:
 // RPC_SEND(rpc_encode_input, key, type).
+static uint32_t clock_cmd_id; // the GetDateTime sent at connection
+
 #define RPC_SEND(encode, ...)                                                   \
     do {                                                                        \
         uint8_t rpc_buf_[RPC_MAX_ENCODED];                                      \
@@ -769,6 +771,7 @@ static void on_state(fble_state_t st, const char *detail) {
         goto_screen(SCR_REMOTE);
         stream_cmd_id = command_id;
         RPC_SEND(rpc_encode_start_screen_stream);
+        clock_cmd_id = command_id;
         RPC_SEND(rpc_encode_get_datetime); // our clock, from the Flipper RTC (file names)
         ask_battery(now_ms());
         break;
@@ -823,6 +826,11 @@ static void on_response(uint32_t id, uint32_t status, uint32_t content) {
 
 static void on_datetime(const rpc_datetime_t *d, uint32_t command_id) {
     timescreen_on_datetime(d, command_id);
+    // Only the request sent at connection sets our clock; the time screen's
+    // measurement bursts (~60 replies) are for it alone.
+    if (!clock_cmd_id || command_id != clock_cmd_id) return;
+    clock_cmd_id = 0;
+    if (clock_source() == CLOCK_NTP) return;
     clock_dt_t dt = {(uint16_t)d->year, (uint8_t)d->month, (uint8_t)d->day, (uint8_t)d->hour, (uint8_t)d->minute,
                      (uint8_t)d->second};
     clock_set(&dt);
