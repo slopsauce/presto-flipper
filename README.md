@@ -7,9 +7,8 @@ channel as the official mobile app.
 
 **Status: works on the hardware** (Presto + Flipper Zero on stock firmware):
 pairing, mirror, keys, PNG screenshots, GIF recordings, gallery, battery
-level, status LEDs, and the SD card lent to a computer as a USB drive.
-New, not yet tested on the board: NTP time sync over Wi-Fi, and setting the
-Flipper's clock from it.
+level, status LEDs, the SD card lent to a computer as a USB drive, NTP time
+sync over Wi-Fi and setting the Flipper's clock from it.
 The on-screen UI is in French.
 
 <p align="center">
@@ -108,6 +107,9 @@ GPIO1 is D0 of the display.
   then measures again and shows `Écart restant` (offset left). The Flipper
   writes the date to its RTC without any check, so the Presto validates it
   first.
+- **Measured on the board**: NTP sync ±11 ms; a Flipper found at `+0,22 s ±
+  42 ms` (BLE round trip 37 ms) was left at `+0,01 s ± 67 ms` after
+  "Régler" (round trip 57 ms that time). The bound follows the BLE round trip.
 - The official Flipper mobile app also sets the Flipper's time when it
   connects; this is for a Flipper that never meets the app. Its RTC (32 kHz
   crystal) drifts by roughly 1 to 2 s a day.

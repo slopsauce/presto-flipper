@@ -14,7 +14,8 @@ the font data (CC BY-SA 3.0) is covered by the permission in
 | `tools/fonts/helvB08.bdf`, `tools/fonts/haxrcorp4089.ttf`, `src/font_flipper.c` | the Flipper Zero UI fonts, via [u8g2](https://github.com/olikraus/u8g2) | X11 (Adobe/DEC) and CC BY-SA 3.0, `tools/fonts/LICENSE-fonts.md` |
 
 Not in this repository, but linked into the firmware by the pico-sdk: pico-sdk
-(BSD-3-Clause), TinyUSB (MIT), cyw43-driver and BTstack, under their own
+(BSD-3-Clause), TinyUSB (MIT), lwIP (BSD-3-Clause, `lib/lwip/COPYING`),
+cyw43-driver and BTstack, under their own
 licences (see `lib/cyw43-driver/LICENSE` and `lib/btstack/LICENSE` in the
 pico-sdk). BTstack and the cyw43-driver forbid commercial use, which the GPL
 does not allow on its own: `LICENSE-EXCEPTION.md` grants the permission to
