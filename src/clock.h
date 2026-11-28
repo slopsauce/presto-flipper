@@ -22,6 +22,8 @@ void clock_set(const clock_dt_t *dt); // from the Flipper; ignored once NTP-sync
 // known within err_ms.
 void clock_set_utc(int64_t utc_ms, uint64_t at_us, uint32_t err_ms);
 void clock_set_tz(const tz_t *tz);
+// POSIX TZ string (from /presto-flipper.ini); false if unreadable: UTC then.
+bool clock_set_tz_str(const char *posix);
 
 bool clock_valid(void);
 bool clock_now(clock_dt_t *dt); // local time; false if never set
@@ -35,5 +37,6 @@ const char *clock_tz_name(void);  // "CET", "CEST"... (NTP source)
 // Date helpers on "local seconds since 1970".
 int64_t clock_dt_to_s(const clock_dt_t *dt);
 void clock_dt_from_s(int64_t s, clock_dt_t *dt);
+void clock_dt_from_ms(int64_t ms, clock_dt_t *dt); // rounds down, also before 1970
 uint8_t clock_weekday(int64_t s); // 1 = Monday .. 7 = Sunday (Flipper's convention)
 bool clock_dt_valid(const clock_dt_t *dt);

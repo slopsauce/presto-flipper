@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "clock.h" // clock_dt_t, for the date conversions
+
 // PB_Gui.InputKey / InputType
 enum { RPC_KEY_UP, RPC_KEY_DOWN, RPC_KEY_RIGHT, RPC_KEY_LEFT, RPC_KEY_OK, RPC_KEY_BACK };
 enum { RPC_IN_PRESS, RPC_IN_RELEASE, RPC_IN_SHORT, RPC_IN_LONG, RPC_IN_REPEAT };
@@ -24,13 +26,21 @@ size_t rpc_encode_ping(uint8_t *out, uint32_t command_id);
 size_t rpc_encode_get_datetime(uint8_t *out, uint32_t command_id);
 typedef struct rpc_datetime rpc_datetime_t;
 size_t rpc_encode_set_datetime(uint8_t *out, uint32_t command_id, const rpc_datetime_t *dt);
-// PB_Property.GetRequest, e.g. key "power.charge" -> charge.level, charge.state
+// PB_Property.GetRequest, e.g. key "pwrinfo.charge" -> pwrinfo.charge.level, .state
 size_t rpc_encode_property_get(uint8_t *out, uint32_t command_id, const char *key);
 
 // PB_System.DateTime (local time of the Flipper RTC)
 struct rpc_datetime {
     uint32_t year, month, day, hour, minute, second, weekday; // weekday 1 = Monday
 };
+
+static inline clock_dt_t rpc_datetime_to_clock(const rpc_datetime_t *d) {
+    return (clock_dt_t){(uint16_t)d->year, (uint8_t)d->month, (uint8_t)d->day,
+                        (uint8_t)d->hour,  (uint8_t)d->minute, (uint8_t)d->second};
+}
+static inline rpc_datetime_t rpc_datetime_from_clock(const clock_dt_t *d, uint8_t weekday) {
+    return (rpc_datetime_t){d->year, d->month, d->day, d->hour, d->minute, d->second, weekday};
+}
 
 typedef struct {
     void (*on_frame)(const uint8_t *data, size_t len, int orientation);

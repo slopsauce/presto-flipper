@@ -17,6 +17,9 @@ bool gifrec_frame(const uint8_t *frame, int orientation, uint32_t now_ms, char *
 // Periodic check of the limits (the Flipper may stop sending frames).
 bool gifrec_tick(uint32_t now_ms, char *msg, size_t msg_len);
 bool gifrec_stop(uint32_t now_ms, char *msg, size_t msg_len);
+// After gifrec_frame()/gifrec_tick() returned false: the file was closed
+// cleanly (limit, rotation), or not (SD error).
+bool gifrec_last_ok(void);
 
 bool gifrec_active(void);
 uint32_t gifrec_elapsed_ms(uint32_t now_ms);

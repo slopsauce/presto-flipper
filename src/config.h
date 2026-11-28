@@ -23,6 +23,7 @@ typedef struct {
     char ntp_server[64];
     char tz[64];
     bool have_ssid; // the NTP sync can be offered
+    int bad_lines;  // lines without "key = value"
 } config_t;
 
 // Parses the text of the file (no allocation). Unknown keys are ignored;

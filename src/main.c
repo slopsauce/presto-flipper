@@ -28,12 +28,12 @@ int main(void) {
     // it is only read here, at boot.
     config_t cfg;
     config_load(&cfg);
-    tz_t tz;
-    tz_parse(cfg.tz, &tz);
-    clock_set_tz(&tz);
-    uint32_t country = cfg.wifi_country[0] && cfg.wifi_country[1]
-                           ? CYW43_COUNTRY(cfg.wifi_country[0], cfg.wifi_country[1], 0)
-                           : CYW43_COUNTRY_WORLDWIDE;
+    clock_set_tz_str(cfg.tz); // unreadable: UTC, said on the Heure screen
+    char c0 = cfg.wifi_country[0], c1 = cfg.wifi_country[1];
+    if (c0 >= 'a' && c0 <= 'z') c0 -= 32; // "fr" -> "FR"
+    if (c1 >= 'a' && c1 <= 'z') c1 -= 32;
+    uint32_t country = c0 >= 'A' && c0 <= 'Z' && c1 >= 'A' && c1 <= 'Z' ? CYW43_COUNTRY(c0, c1, 0)
+                                                                       : CYW43_COUNTRY_WORLDWIDE;
 
     // Starts the CYW43 and BTstack (TLV flash bank, le_device_db).
     if (cyw43_arch_init_with_country(country)) {

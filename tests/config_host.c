@@ -24,6 +24,9 @@ int main(void) {
     const char *b = "wifi_ssid=Net"; // no final newline
     config_parse(b, strlen(b), &c);
     CHECK(!strcmp(c.wifi_ssid, "Net"));
+    CHECK(c.bad_lines == 0);
+    const char *bad = "wifi_ssid=Net\nwifi password secret\n";
+    CHECK(config_parse(bad, strlen(bad), &c) == 1 && c.bad_lines == 1);
     printf("config: ok\n");
     return 0;
 }

@@ -17,7 +17,7 @@ void display_set_palette(uint8_t i,uint32_t c){pal[i]=c;}
 void buzzer_play(const note_t *n){(void)n;}
 static uint64_t now_us = 5000000;
 uint64_t time_us_64(void){return now_us;}
-bool config_load(config_t *c){ config_parse("wifi_ssid=MaBox\ntz=CET-1CEST,M3.5.0,M10.5.0/3\n", 47, c); return true; }
+bool config_load(config_t *c){ { const char *t = "wifi_ssid=MaBox\ntz=CET-1CEST,M3.5.0,M10.5.0/3\n"; config_parse(t, strlen(t), c); }; return true; }
 static ntp_state_t st = NTP_IDLE; static const char *msg = "";
 bool ntp_sync_start(const config_t *c, uint32_t n){(void)c;(void)n; st=NTP_CONNECTING; msg="Connexion à MaBox…"; return true;}
 void ntp_sync_tick(uint32_t n){(void)n;}

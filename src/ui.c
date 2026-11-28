@@ -1,5 +1,5 @@
 // Screens: scan list, connection progress, passkey entry, remote (mirror +
-// buttons). Everything here runs in the BTstack run loop context (a 10 ms
+// buttons), and two overlays: the gallery and the time screen. Everything here runs in the BTstack run loop context (a 10 ms
 // timer), so calling BTstack from here is safe.
 
 #include "util.h"
@@ -100,6 +100,7 @@ static int frame_orientation, drawn_orientation = -1;
 static volatile bool frame_pending;
 static bool stream_started;
 static uint32_t command_id = 1, stream_cmd_id;
+static uint32_t clock_cmd_id; // the GetDateTime sent at connection: sets our clock
 
 static char status_msg[64];
 static bool status_msg_error;
@@ -406,15 +407,15 @@ static void send_rpc(const uint8_t *buf, size_t len) {
     if (!fble_send(buf, len)) printf("tx queue full, dropped %u bytes\n", (unsigned)len);
 }
 
-// Encodes and sends one request with the next command id:
-// RPC_SEND(rpc_encode_input, key, type).
-static uint32_t clock_cmd_id; // the GetDateTime sent at connection
-
+// Encodes and sends one request with the next command id, and evaluates to
+// that id: id = RPC_SEND(rpc_encode_input, key, type).
 #define RPC_SEND(encode, ...)                                                   \
-    do {                                                                        \
+    ({                                                                          \
         uint8_t rpc_buf_[RPC_MAX_ENCODED];                                      \
-        send_rpc(rpc_buf_, encode(rpc_buf_, command_id++, ##__VA_ARGS__));       \
-    } while (0)
+        uint32_t rpc_id_ = command_id++;                                        \
+        send_rpc(rpc_buf_, encode(rpc_buf_, rpc_id_, ##__VA_ARGS__));            \
+        rpc_id_;                                                                \
+    })
 
 static void ask_battery(uint32_t now) {
     RPC_SEND(rpc_encode_property_get, "pwrinfo.charge");
@@ -499,6 +500,14 @@ static void rec_stop(void) {
 
 static void open_time_screen(void);
 
+// The overlays are refused while a GIF records: the mirror must keep running.
+static bool refuse_while_recording(void) {
+    if (!gifrec_active()) return false;
+    show_status("arrête d'abord l'enregistrement", true);
+    buzzer_play(SND_ERROR);
+    return true;
+}
+
 // `now` is the tick's timestamp, the same one the long-press checks use.
 static void on_press(int16_t id, uint32_t now) {
     if (settings.key_clicks && id != B_SHOT && id != B_STATUS) buzzer_play(SND_CLICK);
@@ -537,21 +546,15 @@ static void on_release(int16_t id) {
         settings_changed();
         break;
     case B_DISC:
+    case B_CANCEL:
         fble_disconnect(false);
         break;
     case B_FORGET:
         fble_forget_all();
         dirty_full = true;
         break;
-    case B_CANCEL:
-        fble_disconnect(false);
-        break;
     case B_GALLERY:
-        if (gifrec_active()) {
-            show_status("arrête d'abord l'enregistrement", true);
-            buzzer_play(SND_ERROR);
-            break;
-        }
+        if (refuse_while_recording()) break;
         set_screen(SCR_GALLERY);
         gallery_open();
         break;
@@ -622,21 +625,20 @@ static void handle_touch(uint32_t now) {
     }
     touch_was_down = t.down;
 
-    if (pressed == B_STATUS && !status_long && ms_since(now, press_t0) >= DIAG_PRESS_MS &&
-        press_x >= clock_x0 && press_x < clock_x1) { // long press on the clock: Heure
-        status_long = true;
-        pressed = B_NONE;
-        buzzer_play(SND_CLICK);
-        open_time_screen();
-        return;
-    }
+    // Long press on the status bar: on the clock, the time screen; elsewhere,
+    // the key diagnostics on/off.
     if (pressed == B_STATUS && !status_long && ms_since(now, press_t0) >= DIAG_PRESS_MS) {
         status_long = true;
+        buzzer_play(SND_CLICK);
+        if (press_x >= clock_x0 && press_x < clock_x1) {
+            pressed = B_NONE;
+            open_time_screen();
+            return;
+        }
         settings.diag = !settings.diag;
         settings_changed();
         diag.until = 0;
         show_status(settings.diag ? "diagnostic activé" : "diagnostic désactivé", false);
-        buzzer_play(SND_CLICK);
     }
 
     if (pressed == B_SHOT && !shot_long && !gifrec_active()) {
@@ -689,32 +691,24 @@ static screen_t screen_for_state(fble_state_t st) {
 
 // The time screen talks to the Flipper through these.
 static bool ts_connected(void) { return fble_state() == FBLE_READY; }
-static uint32_t ts_get_datetime(void) {
-    uint32_t id = command_id;
-    RPC_SEND(rpc_encode_get_datetime);
-    return id;
-}
-static uint32_t ts_set_datetime(const rpc_datetime_t *dt) {
-    uint32_t id = command_id;
-    RPC_SEND(rpc_encode_set_datetime, dt);
-    return id;
-}
+static uint32_t ts_get_datetime(void) { return RPC_SEND(rpc_encode_get_datetime); }
+static uint32_t ts_set_datetime(const rpc_datetime_t *dt) { return RPC_SEND(rpc_encode_set_datetime, dt); }
 static const timescreen_io_t ts_io = {ts_connected, ts_get_datetime, ts_set_datetime};
 
 static void open_time_screen(void) {
-    if (gifrec_active()) {
-        show_status("arrête d'abord l'enregistrement", true);
-        buzzer_play(SND_ERROR);
-        return;
-    }
+    if (refuse_while_recording()) return;
     set_screen(SCR_TIME);
     timescreen_open(&ts_io);
 }
 
-// Back from the gallery or the time screen to whatever the BLE state calls for.
-static void leave_overlay(void) {
+static void close_overlay(void) {
     if (screen == SCR_GALLERY) gallery_close();
     else timescreen_close();
+}
+
+// Back from the gallery or the time screen to whatever the BLE state calls for.
+static void leave_overlay(void) {
+    close_overlay();
     set_screen(screen_for_state(fble_state()));
     if (screen == SCR_REMOTE) {
         drawn_orientation = -1;
@@ -722,14 +716,13 @@ static void leave_overlay(void) {
     }
 }
 
-// Screen change requested by the BLE state. The gallery is left alone (it
+// Screen change requested by the BLE state. An overlay is left alone (it
 // picks the right screen when the user exits), except for the passkey which
 // needs the user now.
 static void goto_screen(screen_t s) {
     if (IS_OVERLAY(screen)) {
         if (s != SCR_PASSKEY) return;
-        if (screen == SCR_GALLERY) gallery_close();
-        else timescreen_close();
+        close_overlay();
     }
     set_screen(s);
 }
@@ -769,10 +762,8 @@ static void on_state(fble_state_t st, const char *detail) {
         buzzer_play(SND_CONNECTED);
         stream_started = false;
         goto_screen(SCR_REMOTE);
-        stream_cmd_id = command_id;
-        RPC_SEND(rpc_encode_start_screen_stream);
-        clock_cmd_id = command_id;
-        RPC_SEND(rpc_encode_get_datetime); // our clock, from the Flipper RTC (file names)
+        stream_cmd_id = RPC_SEND(rpc_encode_start_screen_stream);
+        clock_cmd_id = RPC_SEND(rpc_encode_get_datetime); // our clock, from the Flipper RTC (file names)
         ask_battery(now_ms());
         break;
     }
@@ -831,8 +822,7 @@ static void on_datetime(const rpc_datetime_t *d, uint32_t command_id) {
     if (!clock_cmd_id || command_id != clock_cmd_id) return;
     clock_cmd_id = 0;
     if (clock_source() == CLOCK_NTP) return;
-    clock_dt_t dt = {(uint16_t)d->year, (uint8_t)d->month, (uint8_t)d->day, (uint8_t)d->hour, (uint8_t)d->minute,
-                     (uint8_t)d->second};
+    clock_dt_t dt = rpc_datetime_to_clock(d);
     clock_set(&dt);
     printf("clock set from Flipper: %04lu-%02lu-%02lu %02lu:%02lu:%02lu\n", (unsigned long)d->year,
            (unsigned long)d->month, (unsigned long)d->day, (unsigned long)d->hour, (unsigned long)d->minute,
@@ -840,7 +830,7 @@ static void on_datetime(const rpc_datetime_t *d, uint32_t command_id) {
     dirty_status = true;
 }
 
-// power.charge.level = "87", power.charge.state = charging / charged / discharging
+// pwrinfo.charge.level = "87", pwrinfo.charge.state = charging / charged / discharging
 static void on_property(const char *key, const char *value) {
     if (ends_with_ci(key, "charge.level")) {
         int v = 0;
@@ -928,7 +918,7 @@ static void tick(btstack_timer_source_t *ts) {
             char msg[48];
             bool still = frame_pending ? gifrec_frame(frame, frame_orientation, now, msg, sizeof msg)
                                        : gifrec_tick(now, msg, sizeof msg);
-            if (!still) rec_ended(!strstr(msg, "erreur"), msg);
+            if (!still) rec_ended(gifrec_last_ok(), msg);
             uint32_t sec = gifrec_elapsed_ms(now) / 1000;
             if (sec != last_rec_second) {
                 last_rec_second = sec;

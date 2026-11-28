@@ -51,6 +51,8 @@ static bool flip_msg_err;
 static bool dirty;                   // dynamic lines to redraw
 static uint32_t last_draw_s = UINT32_MAX;
 static int drawn_buttons = -1;       // enabled/confirm state drawn last
+static ntp_state_t drawn_ntp;        // sync state and message drawn last
+static char drawn_ntp_msg[96];
 
 static bool ntp_synced(void) { return clock_source() == CLOCK_NTP; }
 static bool flipper_ready(void) { return io && io->connected(); }
@@ -61,6 +63,13 @@ static bool can_set(void) { return can_measure() && have_result; }
 static void set_flip_msg(const char *s, bool err) {
     snprintf(flip_msg, sizeof flip_msg, "%s", s);
     flip_msg_err = err;
+    dirty = true;
+}
+
+// The settings file, read again each time: it may have been edited over USB.
+static void reload_config(void) {
+    cfg_found = config_load(&cfg); // defaults (tz UTC0) when absent
+    if (!clock_set_tz_str(cfg.tz)) set_flip_msg("tz illisible dans " CONFIG_PATH ", UTC utilisé", true);
     dirty = true;
 }
 
@@ -79,7 +88,7 @@ static void text_line(int y, int scale, const char *s, uint8_t fg) {
 
 static void fmt_hms(char *s, size_t n, int64_t local_ms) {
     clock_dt_t dt;
-    clock_dt_from_s(local_ms >= 0 ? local_ms / 1000 : (local_ms - 999) / 1000, &dt);
+    clock_dt_from_ms(local_ms, &dt);
     snprintf(s, n, "%02u:%02u:%02u", dt.hour, dt.minute, dt.second);
 }
 
@@ -106,7 +115,7 @@ static uint32_t presto_err_ms(void) {
 }
 
 static void draw_dynamic(void) {
-    char s[128], t[24], a[24];
+    char s[200], t[24], a[24];
     int64_t now_ms;
     display_wait_scan_outside(60, 330);
     // Presto
@@ -128,7 +137,11 @@ static void draw_dynamic(void) {
     // Wi-Fi / NTP
     if (!cfg_found) text_line(158, 1, "Pas de " CONFIG_PATH " sur la carte : Wi-Fi désactivé", C_DIM);
     else if (!cfg.have_ssid) text_line(158, 1, "wifi_ssid absent de " CONFIG_PATH, C_DIM);
-    else {
+    else if (cfg.bad_lines) {
+        snprintf(s, sizeof s, "Wi-Fi %s, serveur %s (%d ligne%s ignorée%s)", cfg.wifi_ssid, cfg.ntp_server,
+                 cfg.bad_lines, cfg.bad_lines > 1 ? "s" : "", cfg.bad_lines > 1 ? "s" : "");
+        text_line(158, 1, s, C_RED);
+    } else {
         snprintf(s, sizeof s, "Wi-Fi %s, serveur %s", cfg.wifi_ssid, cfg.ntp_server);
         text_line(158, 1, s, C_DIM);
     }
@@ -219,8 +232,7 @@ void timescreen_on_datetime(const rpc_datetime_t *d, uint32_t id) {
     if (mstate != M_MEASURING || !id || id != pending_id) return;
     uint64_t recv_us = time_us_64();
     pending_id = 0;
-    clock_dt_t dt = {(uint16_t)d->year, (uint8_t)d->month, (uint8_t)d->day, (uint8_t)d->hour, (uint8_t)d->minute,
-                     (uint8_t)d->second};
+    clock_dt_t dt = rpc_datetime_to_clock(d);
     int64_t send_ms, recv_ms;
     if (!clock_dt_valid(&dt) || !clock_local_ms_at(pending_us, &send_ms) || !clock_local_ms_at(recv_us, &recv_ms))
         return;
@@ -264,7 +276,7 @@ static void send_set(uint32_t now) {
         set_flip_msg("Date hors limites, non envoyée", true);
         return;
     }
-    rpc_datetime_t r = {dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, clock_weekday(set_second)};
+    rpc_datetime_t r = rpc_datetime_from_clock(&dt, clock_weekday(set_second));
     set_id = io->send_set_datetime(&r);
     mstate = M_SETTING;
     pending_t0 = now;
@@ -272,9 +284,10 @@ static void send_set(uint32_t now) {
 
 void timescreen_tick(uint32_t now) {
     if (!open_) return;
-    if (mstate != M_IDLE && !flipper_ready()) {
+    if (!flipper_ready()) {
+        if (mstate != M_IDLE) set_flip_msg("Flipper déconnecté", true);
         mstate = M_IDLE;
-        set_flip_msg("Flipper déconnecté", true);
+        have_result = false; // maybe another Flipper next time
     }
     switch (mstate) {
     case M_MEASURING:
@@ -313,11 +326,12 @@ void timescreen_tick(uint32_t now) {
     int64_t local;
     uint32_t sec = clock_local_ms_at(time_us_64(), &local) ? (uint32_t)(local / 1000)
                                                            : (uint32_t)(time_us_64() / 1000000);
-    static ntp_state_t drawn_ntp;
-    static char drawn_ntp_msg[96];
     ntp_state_t st = ntp_sync_state();
     if (st != drawn_ntp || strcmp(drawn_ntp_msg, ntp_sync_message())) {
-        if (st != drawn_ntp && st == NTP_DONE) buzzer_play(SND_DONE);
+        if (st != drawn_ntp && st == NTP_DONE) {
+            buzzer_play(SND_DONE);
+            have_result = false; // measured against the clock before this sync
+        }
         if (st != drawn_ntp && st == NTP_FAILED) buzzer_play(SND_ERROR);
         drawn_ntp = st;
         snprintf(drawn_ntp_msg, sizeof drawn_ntp_msg, "%s", ntp_sync_message());
@@ -360,9 +374,8 @@ bool timescreen_touch(bool down, int x, int y, uint32_t now) {
     case T_BACK: return false;
     case T_SYNC:
         if (!can_sync()) break;
-        cfg_found = config_load(&cfg); // edited over USB? take the new one
+        reload_config();
         if (cfg.have_ssid) ntp_sync_start(&cfg, now);
-        dirty = true;
         break;
     case T_MEASURE:
         if (!can_measure()) break;
@@ -382,10 +395,10 @@ void timescreen_open(const timescreen_io_t *i) {
     pressed = T_NONE;
     confirm_until = 0;
     flip_msg[0] = 0;
-    cfg_found = config_load(&cfg); // defaults (tz UTC0) when absent
-    tz_t tz;
-    if (!tz_parse(cfg.tz, &tz)) set_flip_msg("tz illisible dans " CONFIG_PATH ", UTC utilisé", true);
-    clock_set_tz(&tz);
+    reload_config();
+    // A sync that ended while the screen was closed: no late sound.
+    drawn_ntp = ntp_sync_state();
+    snprintf(drawn_ntp_msg, sizeof drawn_ntp_msg, "%s", ntp_sync_message());
     timescreen_redraw();
 }
 

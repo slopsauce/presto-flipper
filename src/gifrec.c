@@ -52,9 +52,12 @@ static bool write_pending(uint32_t end_ms) {
     return ok;
 }
 
+static bool last_ok = true;
+
 static bool finish(uint32_t now_ms, const char *why, char *msg, size_t msg_len) {
     if (!active) return false;
     active = false;
+    last_ok = false;
     uint32_t end = now_ms;
     if (ms_since(end, pending_ms) < 100) end = pending_ms + 100; // last frame visible a bit
     bool ok = write_pending(end) && gif1_end(&gif);
@@ -65,6 +68,7 @@ static bool finish(uint32_t now_ms, const char *why, char *msg, size_t msg_len) 
         return false;
     }
     snprintf(msg, msg_len, "%s%s", why, capture_short_path(path));
+    last_ok = true;
     return true;
 }
 
@@ -123,5 +127,6 @@ bool gifrec_frame(const uint8_t *frame, int orientation, uint32_t now_ms, char *
 
 bool gifrec_stop(uint32_t now_ms, char *msg, size_t msg_len) { return finish(now_ms, "", msg, msg_len); }
 bool gifrec_active(void) { return active; }
+bool gifrec_last_ok(void) { return last_ok; }
 uint32_t gifrec_elapsed_ms(uint32_t now_ms) { return active ? ms_since(now_ms, start_ms) : 0; }
 uint32_t gifrec_bytes(void) { return gif.bytes; }

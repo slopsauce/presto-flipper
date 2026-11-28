@@ -27,6 +27,8 @@ void clock_dt_from_s(int64_t s, clock_dt_t *dt) {
     dt->second = (uint8_t)(rem % 60);
 }
 
+void clock_dt_from_ms(int64_t ms, clock_dt_t *dt) { clock_dt_from_s(floor_div(ms, 1000), dt); }
+
 uint8_t clock_weekday(int64_t s) { return (uint8_t)((floor_div(s, 86400) % 7 + 7 + 3) % 7 + 1); }
 
 bool clock_dt_valid(const clock_dt_t *dt) {
@@ -54,14 +56,24 @@ void clock_set_utc(int64_t utc_ms, uint64_t at_us, uint32_t error_ms) {
 
 void clock_set_tz(const tz_t *tz) { zone = *tz; }
 
+bool clock_set_tz_str(const char *posix) {
+    tz_t tz;
+    bool ok = tz_parse(posix, &tz); // UTC when unreadable
+    zone = tz;
+    return ok;
+}
+
 bool clock_valid(void) { return source != CLOCK_NONE; }
 clock_source_t clock_source(void) { return source; }
 uint64_t clock_synced_us(void) { return source == CLOCK_NTP ? base_us : 0; }
 uint32_t clock_error_ms(void) { return err_ms; }
 
+// base_ms carried to at_us: local ms (Flipper) or UTC ms (NTP).
+static int64_t base_ms_at(uint64_t at_us) { return base_ms + floor_div((int64_t)(at_us - base_us), 1000); }
+
 bool clock_local_ms_at(uint64_t at_us, int64_t *local_ms) {
     if (source == CLOCK_NONE) return false;
-    int64_t ms = base_ms + floor_div((int64_t)(at_us - base_us), 1000);
+    int64_t ms = base_ms_at(at_us);
     if (source == CLOCK_NTP) ms += (int64_t)tz_offset_at(&zone, floor_div(ms, 1000)) * 1000;
     *local_ms = ms;
     return true;
@@ -69,13 +81,12 @@ bool clock_local_ms_at(uint64_t at_us, int64_t *local_ms) {
 
 const char *clock_tz_name(void) {
     if (source != CLOCK_NTP) return "";
-    int64_t utc_ms = base_ms + floor_div((int64_t)(time_us_64() - base_us), 1000);
-    return tz_name_at(&zone, floor_div(utc_ms, 1000));
+    return tz_name_at(&zone, floor_div(base_ms_at(time_us_64()), 1000));
 }
 
 bool clock_now(clock_dt_t *dt) {
     int64_t ms;
     if (!clock_local_ms_at(time_us_64(), &ms)) return false;
-    clock_dt_from_s(floor_div(ms, 1000), dt);
+    clock_dt_from_ms(ms, dt);
     return true;
 }

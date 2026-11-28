@@ -85,7 +85,8 @@ GPIO1 is D0 of the display.
   see [`presto-flipper.ini.example`](presto-flipper.ini.example) (Wi-Fi
   network, NTP server, time zone as a POSIX TZ string). Edit it from the
   computer with the gallery's USB mode. Without it (or without `wifi_ssid`),
-  "Synchroniser" is greyed out. The password is stored in clear on the card.
+  "Synchroniser" is greyed out. Lines without `key = value` are counted and
+  shown in red on the screen. The password is stored in clear on the card.
   `wifi_country` is read at boot only; the rest when the screen opens.
 - **Synchroniser** (sync, by hand, optional): joins the Wi-Fi network, sends 4
   SNTP requests 250 ms apart and keeps the reply with the shortest round trip

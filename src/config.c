@@ -64,6 +64,7 @@ int config_parse(const char *text, size_t len, config_t *c) {
 #undef KEY
     }
     c->have_ssid = c->wifi_ssid[0] != 0;
+    c->bad_lines = errors;
     return errors;
 }
 
