@@ -20,7 +20,7 @@ import sys
 from PIL import ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CHARSET = [chr(c) for c in range(0x20, 0x7F)] + list("àâäçéèêëîïôöùûüÀÂÇÉÈÊÎÔÙÛ°")
+CHARSET = [chr(c) for c in range(0x20, 0x7F)] + list("àâäçéèêëîïôöùûüÀÂÇÉÈÊÎÔÙÛ°±")
 
 
 def parse_bdf(path):
@@ -168,6 +168,11 @@ def compose_haxr(glyphs):
     cx = (min(gx) + max(gx) + 1) // 2
     pxC |= {(cx, -1), (cx - 1, -2), (cx, -2)}
     glyphs[ord("Ç")] = from_canvas(ord("Ç"), glyphs[ord("C")]["adv"], pxC)
+    # Plus-minus: the plus raised by one row, a bar on the baseline.
+    pxp = {(x, y + 1) for (x, y) in to_canvas(glyphs[ord("+")])}
+    xs = [x for (x, _) in pxp]
+    pxp |= {(x, 0) for x in range(min(xs), max(xs) + 1)}
+    glyphs[ord("±")] = from_canvas(ord("±"), glyphs[ord("+")]["adv"], pxp)
     # Degree sign.
     glyphs[ord("°")] = from_canvas(ord("°"), 4, {(1, cap), (0, cap - 1), (2, cap - 1), (1, cap - 2)})
     return cap

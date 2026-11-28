@@ -46,6 +46,13 @@ add_executable(presto_flipper
   src/ui.c
   src/ui_common.c
   src/clock.c
+  src/tz.c
+  src/config.c
+  src/sntp.c
+  src/wifi_ntp.c
+  src/time_offset.c
+  src/timescreen.c
+  src/sounds.c
   src/png1.c
   src/gif1.c
   src/gifrec.c
@@ -92,7 +99,7 @@ target_link_libraries(presto_flipper
   hardware_spi
   hardware_i2c
   hardware_pwm
-  pico_cyw43_arch_none      # threadsafe_background, no lwIP
+  pico_cyw43_arch_lwip_threadsafe_background # lwIP for the NTP sync (src/lwipopts.h)
   pico_btstack_ble
   pico_btstack_cyw43
   tinyusb_device

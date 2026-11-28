@@ -21,6 +21,11 @@ stand in for USB and the SDK.
 | `gifrec_host.c` | simulated animation, limits, rotation |
 | `imgread_host.c` | PNG/GIF readers against PIL (filters, split IDAT, interlacing, disposal) |
 | `gallery_host.c`, `gallery_delete_host.c` | navigation, playback, screen rendering, deletion |
+| `tz_host.c` + `tz_test.py` | POSIX time zones against Python's zoneinfo (8 zones, 2024-2030, hourly) |
+| `config_host.c` | `/presto-flipper.ini` parsing (BOM, comments, password with `#`) |
+| `sntp_host.c` | SNTP replies: best sample, error bound, rejected replies |
+| `time_offset_host.c` | Flipper offset bounds against a simulated Flipper (2000 runs) |
+| `timescreen_host.c` | Heure screen rendering, simulated NTP and Flipper |
 
 `rpc_test.py` needs the official `.proto` files, not included here: see the
 first line of the script.

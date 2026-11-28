@@ -9,6 +9,7 @@
 #define F_SYSTEM_PING_REQUEST 5
 #define F_SYSTEM_GET_DATETIME_REQUEST 35
 #define F_SYSTEM_GET_DATETIME_RESPONSE 36
+#define F_SYSTEM_SET_DATETIME_REQUEST 37
 #define F_PROPERTY_GET_REQUEST 61
 #define F_PROPERTY_GET_RESPONSE 62
 #define F_GUI_START_SCREEN_STREAM 20
@@ -59,6 +60,18 @@ size_t rpc_encode_stop_screen_stream(uint8_t *out, uint32_t id) { return finish(
 size_t rpc_encode_audiovisual_alert(uint8_t *out, uint32_t id) { return finish(out, id, F_SYSTEM_PLAY_AV_ALERT, NULL, 0); }
 
 size_t rpc_encode_get_datetime(uint8_t *out, uint32_t id) { return finish(out, id, F_SYSTEM_GET_DATETIME_REQUEST, NULL, 0); }
+
+// SetDateTimeRequest { DateTime datetime = 1; } with DateTime { hour = 1,
+// minute = 2, second = 3, day = 4, month = 5, year = 6, weekday = 7 }.
+// The Flipper writes it to its RTC without any check: validate before.
+size_t rpc_encode_set_datetime(uint8_t *out, uint32_t id, const rpc_datetime_t *dt) {
+    uint8_t d[32], req[40], *p = d;
+    const uint32_t v[7] = {dt->hour, dt->minute, dt->second, dt->day, dt->month, dt->year, dt->weekday};
+    for (int i = 0; i < 7; i++)
+        if (v[i]) p = put_varint_field(p, (uint32_t)i + 1, v[i]); // proto3: zero fields omitted
+    uint8_t *q = put_len_field(req, 1, d, (size_t)(p - d));
+    return finish(out, id, F_SYSTEM_SET_DATETIME_REQUEST, req, (size_t)(q - req));
+}
 
 size_t rpc_encode_property_get(uint8_t *out, uint32_t id, const char *key) {
     uint8_t sub[24], *p = sub;
@@ -190,7 +203,7 @@ static void decode_main(const uint8_t *msg, size_t len) {
             }
         }
     }
-    if (have_dt && cbs && cbs->on_datetime) cbs->on_datetime(&dt);
+    if (have_dt && cbs && cbs->on_datetime) cbs->on_datetime(&dt, command_id);
     if (frame && cbs && cbs->on_frame) cbs->on_frame(frame, frame_len, orientation);
     else if (cbs && cbs->on_response) cbs->on_response(command_id, status, content);
 }

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "buzzer.h"
+#include "sounds.h"
 #include "display.h"
 #include "ff.h"
 #include "gfx.h"
@@ -65,7 +66,6 @@ static const button_t view_btns[] = {
 };
 #define N_VIEW (int)(sizeof view_btns / sizeof view_btns[0])
 
-static const note_t SND_ERR[] = {{220, 200}, {0, 0}};
 static const note_t SND_DEL[] = {{660, 60}, {440, 90}, {0, 0}};
 
 // ------------------------------------------------------------------ listing
@@ -354,7 +354,7 @@ static void delete_current(uint32_t now) {
     char path[96];
     entry_path(path, sizeof path, names[current]);
     if (f_unlink(path) != FR_OK) {
-        buzzer_play(SND_ERR);
+        buzzer_play(SND_ERROR);
         snprintf(view_err, sizeof view_err, "suppression impossible");
         view_ok = false;
         return;

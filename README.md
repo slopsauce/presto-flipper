@@ -8,6 +8,8 @@ channel as the official mobile app.
 **Status: works on the hardware** (Presto + Flipper Zero on stock firmware):
 pairing, mirror, keys, PNG screenshots, GIF recordings, gallery, battery
 level, status LEDs, and the SD card lent to a computer as a USB drive.
+New, not yet tested on the board: NTP time sync over Wi-Fi, and setting the
+Flipper's clock from it.
 The on-screen UI is in French.
 
 <p align="center">
@@ -24,7 +26,7 @@ The on-screen UI is in French.
 
 ```sh
 export PICO_SDK_PATH=~/pico-sdk          # pico-sdk >= 2.3.0 (tested: 2.3.1, BTstack v1.8.2)
-git -C $PICO_SDK_PATH submodule update --init lib/btstack lib/cyw43-driver lib/tinyusb
+git -C $PICO_SDK_PATH submodule update --init lib/btstack lib/cyw43-driver lib/tinyusb lib/lwip
 cmake -B build && cmake --build build -j
 # build/presto_flipper.uf2 -> Presto in BOOTSEL mode
 ```
@@ -48,6 +50,9 @@ GPIO1 is D0 of the display.
 6. **Video**: a long press (0.6 s) on the image starts a GIF recording, a tap stops it.
 7. **Gallery** (Galerie): button on the scan screen, or at the bottom of the remote
    screen. It shows the screenshots and videos on the card.
+8. **Time** (Heure): button on the scan screen, or a long press (0.8 s) on the
+   clock of the remote screen's status bar. NTP sync and the Flipper's clock,
+   see below.
 
 ## Status bar and LEDs
 
@@ -66,6 +71,46 @@ GPIO1 is D0 of the display.
 | GIF recording | pulsing red |
 | Card lent over USB | purple |
 | Screenshot | white flash |
+
+## Time: NTP sync and the Flipper's clock
+
+![The Heure screen: Presto clock from NTP, Flipper 37 s late](docs/time-screen.png)
+
+*Rendered on a PC with a simulated network and Flipper (`docs/make_screens.sh`).*
+
+- **Clock sources**: without a sync, the Presto takes the Flipper's time at each
+  connection, as before. After an NTP sync, the Presto's clock wins: the
+  Flipper's time is only compared with it, and can be corrected by hand.
+  The clock (file names, status bar) is lost on reset.
+- **Settings file**: `/presto-flipper.ini` at the root of the microSD card,
+  see [`presto-flipper.ini.example`](presto-flipper.ini.example) (Wi-Fi
+  network, NTP server, time zone as a POSIX TZ string). Edit it from the
+  computer with the gallery's USB mode. Without it (or without `wifi_ssid`),
+  "Synchroniser" is greyed out. The password is stored in clear on the card.
+  `wifi_country` is read at boot only; the rest when the screen opens.
+- **Synchroniser** (sync, by hand, optional): joins the Wi-Fi network, sends 4
+  SNTP requests 250 ms apart and keeps the reply with the shortest round trip
+  (a delayed packet mostly lengthens its own round trip). The error is at most
+  half that round trip, typically ±5 to ±30 ms. Wi-Fi is then switched off: the
+  CYW43 shares its radio between Wi-Fi and BLE, and the mirror would slow down.
+  Each failure has its own message (network not found, password refused, no
+  DHCP, DNS, no NTP reply).
+- **Mesurer** (measure, needs a sync and a connected Flipper): the Flipper only
+  gives whole seconds, so the Presto asks for its time back to back for 2.2 s
+  (~60 requests). Each reply bounds the offset (the Flipper read S somewhere
+  between our send and our receive), and the intersection of all of them pins
+  it to about one BLE round trip around the Flipper's second changes. Shown
+  as e.g. `Écart -37,24 s ± 47 ms`: measurement bound + NTP error + timer drift
+  since the sync (~30 ppm).
+- **Régler le Flipper** (set, after a measurement, two taps within 3 s): sends
+  `SetDateTimeRequest` with second N half a round trip before the Presto's
+  second N starts, so that the Flipper's second changes line up with ours,
+  then measures again and shows `Écart restant` (offset left). The Flipper
+  writes the date to its RTC without any check, so the Presto validates it
+  first.
+- The official Flipper mobile app also sets the Flipper's time when it
+  connects; this is for a Flipper that never meets the app. Its RTC (32 kHz
+  crystal) drifts by roughly 1 to 2 s a day.
 
 ## SD card on the computer (USB)
 
@@ -191,7 +236,8 @@ GPIO1 is D0 of the display.
 - **BOOT button**: not used as a trigger. It doubles as a user button on GPIO46,
   but it pulls the flash CS and can disturb execution from XIP.
 - **Diagnostics** (off by default): a long press (0.8 s) on the status bar of the
-  remote screen toggles them. The setting is saved.
+  remote screen, anywhere but on the clock, toggles them. The setting is saved.
+  (A long press on the clock opens the Heure screen.)
   - when on, after each key the status bar shows for 3 s what was sent to the
     Flipper, with the MTU, e.g. `OK PSR ack 3/3 cr 958 q0 g3`;
   - events: P = Press, S = Short, L = Long, r = Repeat, R = Release;
@@ -216,6 +262,7 @@ GPIO1 is D0 of the display.
 | Security | authenticated link required (MITM). The Flipper is `DISPLAY_ONLY`, we are `KEYBOARD_ONLY`. SC optional, bonding |
 | MTU | up to 414 on the Flipper side. BTstack is configured for 517, so 414 is negotiated |
 | RPC | `PB_Main` prefixed by its varint length. The Flipper opens the session at the end of pairing or re-encryption |
+| Time | `GetDateTimeRequest` (field 35) / response (36), `SetDateTimeRequest` (37): local time, whole seconds, weekday 1 = Monday |
 
 - **Send credit**: the Flipper re-notifies its buffer (1024 bytes) only when our
   credit is **exactly** 0. The RX stream is therefore split, in the middle of a
@@ -268,7 +315,9 @@ calls in a new RPC message.
   Hence `PICO_FLASH_ASSUME_CORE1_SAFE=1`, and no multicore lockout.
   Pimoroni's lockout handling uses magic values that pico-sdk 2.2 and later no
   longer use.
-- BTstack and the UI run in the async context (`pico_cyw43_arch_none`), on a 10 ms timer.
+- BTstack, lwIP and the UI run in the async context
+  (`pico_cyw43_arch_lwip_threadsafe_background`), on a 10 ms timer. lwIP (UDP,
+  DHCP, DNS, no TCP) is only used during an NTP sync.
 - **Fonts**: the two text fonts of the Flipper's UI (helvB08 and HaxrCorp 4089),
   scaled ×3 and ×2, generated by `tools/genfont_flipper.py`. HaxrCorp has no
   accented letters: the generator composes the French ones.
@@ -290,7 +339,11 @@ calls in a new RPC message.
 | `src/leds.c`, `src/ws2812.pio` | status LEDs |
 | `src/usb_desc.c`, `src/usb_disk.c`, `src/tusb_config.h` | composite USB, card lent as mass storage |
 | `src/sd_spi.c`, `src/sd_spi.h` | FatFs disk I/O for the microSD over SPI |
-| `src/clock.c` | clock set from the Flipper |
+| `src/clock.c`, `src/tz.c` | clock (from the Flipper or NTP, in ms), POSIX time zones |
+| `src/config.c` | `/presto-flipper.ini` |
+| `src/wifi_ntp.c`, `src/sntp.c`, `src/lwipopts.h` | Wi-Fi + SNTP (lwIP), sample selection |
+| `src/timescreen.c`, `src/time_offset.c` | Heure screen, Flipper offset bounds, setting its clock |
+| `src/sounds.c` | buzzer sounds |
 | `src/font_flipper.c` | generated fonts |
 | `third_party/fatfs` | FatFs R0.16 p2 (ChaN licence, BSD-style) |
 | `src/touch.c`, `src/buzzer.c`, `src/settings.c` (BTstack TLV) | |
@@ -300,7 +353,8 @@ calls in a new RPC message.
 ## Tests on a PC
 
 `tests/run.sh` builds the harnesses (RPC codec, PNG and GIF encoders, readers,
-gallery rendered on the PC), recreates a reproducible FAT32 SD image and prints a
+gallery and Heure screen rendered on the PC, time zones against Python's
+zoneinfo, settings file, SNTP, Flipper offset against a simulated Flipper), recreates a reproducible FAT32 SD image and prints a
 hash per rendered screen and per written file, to check that a refactor changes
 nothing. See `tests/README.md`.
 

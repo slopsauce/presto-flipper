@@ -10,6 +10,7 @@
 
 #include "btstack.h"
 #include "buzzer.h"
+#include "sounds.h"
 #include "clock.h"
 #include "display.h"
 #include "flipper_ble.h"
@@ -24,6 +25,8 @@
 #include "leds.h"
 #include "usb_disk.h"
 #include "ui_common.h"
+#include "timescreen.h"
+#include "wifi_ntp.h"
 
 // ------------------------------------------------------------------ palette
 static const uint32_t PALETTE[] = {
@@ -39,7 +42,7 @@ typedef enum {
     B_UP = RPC_KEY_UP, B_DOWN = RPC_KEY_DOWN, B_RIGHT = RPC_KEY_RIGHT, B_LEFT = RPC_KEY_LEFT,
     B_OK = RPC_KEY_OK, B_BACK = RPC_KEY_BACK,
     B_BRI_DN = 10, B_BRI_UP, B_ALERT, B_CLICK, B_DISC,
-    B_FORGET = 20, B_CANCEL, B_SHOT, B_GALLERY, B_STATUS,
+    B_FORGET = 20, B_CANCEL, B_SHOT, B_GALLERY, B_STATUS, B_TIME,
     B_DIGIT0 = 30, // .. B_DIGIT0 + 9
     B_DEL = 40, B_ENTER,
     B_DEV0 = 50, // .. B_DEV0 + FBLE_MAX_DEVICES - 1
@@ -65,15 +68,19 @@ static const button_t keypad_buttons[] = {
 #define N_KEYPAD (int)(sizeof keypad_buttons / sizeof keypad_buttons[0])
 
 static const button_t busy_buttons[] = {{140, 380, 200, 64, B_CANCEL, "Annuler"}};
-static const button_t forget_button = {16, 410, 260, 56, B_FORGET, "Oublier l'appairage"};
-static const button_t scan_gallery_button = {290, 410, 174, 56, B_GALLERY, "Galerie"};
+static const button_t forget_button = {16, 410, 196, 56, B_FORGET, "Oublier l'appairage"};
+static const button_t scan_time_button = {222, 410, 116, 56, B_TIME, "Heure"};
+static const button_t scan_gallery_button = {348, 410, 116, 56, B_GALLERY, "Galerie"};
 
 #define LIST_Y 96
 #define ROW_H 62
 #define LIST_ROWS 4 // rows 96..344; error line at 360, button at 410
 
 // ------------------------------------------------------------------- state
-typedef enum { SCR_SCAN, SCR_BUSY, SCR_PASSKEY, SCR_REMOTE, SCR_GALLERY } screen_t;
+typedef enum { SCR_SCAN, SCR_BUSY, SCR_PASSKEY, SCR_REMOTE, SCR_GALLERY, SCR_TIME } screen_t;
+
+// Full-screen pages opened from the others, that keep the BLE link running.
+#define IS_OVERLAY(s) ((s) == SCR_GALLERY || (s) == SCR_TIME)
 
 static screen_t screen = SCR_SCAN;
 static bool dirty_full = true, dirty_list, dirty_status;
@@ -84,6 +91,7 @@ static int ndigits;
 
 static int16_t pressed = B_NONE;
 static uint32_t press_t0, next_repeat;
+static int press_x;
 static bool long_sent;
 static bool touch_was_down;
 
@@ -117,6 +125,7 @@ static uint32_t shot_cooldown_until;
 #define DIAG_PRESS_MS 800
 #define BATTERY_POLL_MS 30000
 static bool status_long;
+static int16_t clock_x0 = -1, clock_x1 = -1; // the clock in the status bar (long press: Heure)
 static int battery_level = -1; // %, -1 = unknown
 static bool battery_charging;
 static uint32_t battery_asked;
@@ -126,14 +135,6 @@ static int last_minute = -1;
 static btstack_timer_source_t tick_timer;
 static uint32_t last_slow_tick;
 
-static const note_t SND_CONNECTED[] = {{1319, 60}, {1760, 90}, {0, 0}};
-static const note_t SND_DISCONNECTED[] = {{880, 80}, {659, 120}, {0, 0}};
-static const note_t SND_PASSKEY[] = {{1047, 50}, {0, 40}, {1047, 50}, {0, 0}};
-static const note_t SND_ERROR[] = {{220, 220}, {0, 0}};
-static const note_t SND_CLICK[] = {{3000, 4}, {0, 0}};
-static const note_t SND_REC_START[] = {{880, 60}, {0, 30}, {1320, 90}, {0, 0}};
-static const note_t SND_REC_STOP[] = {{1320, 60}, {0, 30}, {880, 90}, {0, 0}};
-static const note_t SND_SHUTTER[] = {{2400, 12}, {0, 25}, {1400, 30}, {0, 0}};
 
 static uint32_t now_ms(void) { return btstack_run_loop_get_time_ms(); }
 static void set_screen(screen_t s);
@@ -165,6 +166,7 @@ static void draw_button(const button_t *b, bool down) {
 }
 
 static void draw_status_bar(void) {
+    bool clock_shown = false;
     // Redrawn every second (clock, REC counter): clear-then-draw is only safe
     // once the scanout has left the bar (<= 1.6 ms wait, 28 rows).
     display_wait_scan_outside(0, TITLE_BAR_H);
@@ -207,12 +209,18 @@ static void draw_status_bar(void) {
         status_msg[0] = 0;
         int n = 0;
         if (clock_now(&dt)) n = snprintf(s, sizeof s, "%02u:%02u  ", dt.hour, dt.minute);
+        clock_shown = n > 0;
         if (battery_level >= 0)
             n += snprintf(s + n, sizeof s - n, "Bat %d%%%s  ", battery_level, battery_charging ? "+" : "");
         snprintf(s + n, sizeof s - n, "Lum %d/10", settings.brightness);
     }
     // Opaque: a long message may run over the Flipper name on the left.
-    gfx_text_right(DISP_W - 10, 6, s, 1, color, C_PANEL);
+    int x = gfx_text_right(DISP_W - 10, 6, s, 1, color, C_PANEL);
+    clock_x0 = clock_x1 = -1;
+    if (clock_shown) { // the "HH:MM" at the start, with a margin for the finger
+        clock_x0 = (int16_t)(x - 12);
+        clock_x1 = (int16_t)(x + gfx_text_width("00:00", 1) + 12);
+    }
 }
 
 static void draw_lcd(void) {
@@ -305,6 +313,7 @@ static void draw_scan(void) {
     draw_list(true, now_ms());
     if (last_error[0]) gfx_text_centered(0, 364, DISP_W, last_error, 1, C_RED, -1);
     if (fble_has_bond()) draw_button(&forget_button, pressed == B_FORGET);
+    draw_button(&scan_time_button, pressed == B_TIME);
     draw_button(&scan_gallery_button, pressed == B_GALLERY);
 }
 
@@ -343,6 +352,7 @@ static void redraw(void) {
     case SCR_PASSKEY: draw_passkey(); break;
     case SCR_REMOTE: draw_remote(); break;
     case SCR_GALLERY: gallery_redraw(); break;
+    case SCR_TIME: timescreen_redraw(); break;
     }
     dirty_full = dirty_list = dirty_status = false;
 }
@@ -372,6 +382,7 @@ static int16_t hit_test(int x, int y) {
             if (row_hit(LIST_Y + i * ROW_H, ROW_H - 6, x, y)) return B_DEV0 + i;
         if (fble_has_bond() && button_hit(&forget_button, x, y)) return B_FORGET;
         if (button_hit(&scan_gallery_button, x, y)) return B_GALLERY;
+        if (button_hit(&scan_time_button, x, y)) return B_TIME;
     }
     return B_NONE;
 }
@@ -381,6 +392,7 @@ static void redraw_button(int16_t id, bool down) {
     if (screen == SCR_SCAN) {
         if (id == B_FORGET) draw_button(&forget_button, down);
         else if (id == B_GALLERY) draw_button(&scan_gallery_button, down);
+        else if (id == B_TIME) draw_button(&scan_time_button, down);
         else dirty_list = true;
         return;
     }
@@ -483,6 +495,8 @@ static void rec_stop(void) {
     rec_ended(ok, msg);
 }
 
+static void open_time_screen(void);
+
 // `now` is the tick's timestamp, the same one the long-press checks use.
 static void on_press(int16_t id, uint32_t now) {
     if (settings.key_clicks && id != B_SHOT && id != B_STATUS) buzzer_play(SND_CLICK);
@@ -539,6 +553,9 @@ static void on_release(int16_t id) {
         set_screen(SCR_GALLERY);
         gallery_open();
         break;
+    case B_TIME:
+        open_time_screen();
+        break;
     case B_SHOT: // tap: photo, or stop the recording; long press handled in handle_touch
         if (shot_long) break;
         if (!gifrec_active()) draw_rec_progress(0, 0);
@@ -573,23 +590,24 @@ static void on_release(int16_t id) {
     }
 }
 
-static void leave_gallery(void);
+static void leave_overlay(void);
 
 static void handle_touch(uint32_t now) {
     touch_point_t t;
     touch_poll(&t);
-    if (screen == SCR_GALLERY) {
+    if (IS_OVERLAY(screen)) {
         bool stay = true;
         if (t.down != touch_was_down) {
             if (t.down && settings.key_clicks) buzzer_play(SND_CLICK);
-            stay = gallery_touch(t.down, t.x, t.y, now);
+            stay = screen == SCR_GALLERY ? gallery_touch(t.down, t.x, t.y, now) : timescreen_touch(t.down, t.x, t.y, now);
         }
         touch_was_down = t.down;
-        if (!stay) leave_gallery();
+        if (!stay) leave_overlay();
         return;
     }
     if (t.down && !touch_was_down) {
         pressed = hit_test(t.x, t.y);
+        press_x = t.x;
         if (pressed != B_NONE) {
             redraw_button(pressed, true);
             on_press(pressed, now);
@@ -602,6 +620,14 @@ static void handle_touch(uint32_t now) {
     }
     touch_was_down = t.down;
 
+    if (pressed == B_STATUS && !status_long && ms_since(now, press_t0) >= DIAG_PRESS_MS &&
+        press_x >= clock_x0 && press_x < clock_x1) { // long press on the clock: Heure
+        status_long = true;
+        pressed = B_NONE;
+        buzzer_play(SND_CLICK);
+        open_time_screen();
+        return;
+    }
     if (pressed == B_STATUS && !status_long && ms_since(now, press_t0) >= DIAG_PRESS_MS) {
         status_long = true;
         settings.diag = !settings.diag;
@@ -659,9 +685,34 @@ static screen_t screen_for_state(fble_state_t st) {
     }
 }
 
-// Back from the gallery to whatever the BLE state calls for.
-static void leave_gallery(void) {
-    gallery_close();
+// The time screen talks to the Flipper through these.
+static bool ts_connected(void) { return fble_state() == FBLE_READY; }
+static uint32_t ts_get_datetime(void) {
+    uint32_t id = command_id;
+    RPC_SEND(rpc_encode_get_datetime);
+    return id;
+}
+static uint32_t ts_set_datetime(const rpc_datetime_t *dt) {
+    uint32_t id = command_id;
+    RPC_SEND(rpc_encode_set_datetime, dt);
+    return id;
+}
+static const timescreen_io_t ts_io = {ts_connected, ts_get_datetime, ts_set_datetime};
+
+static void open_time_screen(void) {
+    if (gifrec_active()) {
+        show_status("arrête d'abord l'enregistrement", true);
+        buzzer_play(SND_ERROR);
+        return;
+    }
+    set_screen(SCR_TIME);
+    timescreen_open(&ts_io);
+}
+
+// Back from the gallery or the time screen to whatever the BLE state calls for.
+static void leave_overlay(void) {
+    if (screen == SCR_GALLERY) gallery_close();
+    else timescreen_close();
     set_screen(screen_for_state(fble_state()));
     if (screen == SCR_REMOTE) {
         drawn_orientation = -1;
@@ -673,9 +724,10 @@ static void leave_gallery(void) {
 // picks the right screen when the user exits), except for the passkey which
 // needs the user now.
 static void goto_screen(screen_t s) {
-    if (screen == SCR_GALLERY) {
+    if (IS_OVERLAY(screen)) {
         if (s != SCR_PASSKEY) return;
-        gallery_close();
+        if (screen == SCR_GALLERY) gallery_close();
+        else timescreen_close();
     }
     set_screen(s);
 }
@@ -752,6 +804,7 @@ static void on_frame(const uint8_t *data, size_t len, int orientation) {
 }
 
 static void on_response(uint32_t id, uint32_t status, uint32_t content) {
+    timescreen_on_response(id, status);
     if (diag.first_id && id >= diag.first_id && id <= diag.last_id) {
         if (status == 0) diag.acks++;
         else {
@@ -768,7 +821,8 @@ static void on_response(uint32_t id, uint32_t status, uint32_t content) {
     }
 }
 
-static void on_datetime(const rpc_datetime_t *d) {
+static void on_datetime(const rpc_datetime_t *d, uint32_t command_id) {
+    timescreen_on_datetime(d, command_id);
     clock_dt_t dt = {(uint16_t)d->year, (uint8_t)d->month, (uint8_t)d->day, (uint8_t)d->hour, (uint8_t)d->minute,
                      (uint8_t)d->second};
     clock_set(&dt);
@@ -840,6 +894,8 @@ static void tick(btstack_timer_source_t *ts) {
 
     if (dirty_full) redraw();
     if (screen == SCR_GALLERY) gallery_tick(now);
+    ntp_sync_tick(now); // runs on even if the time screen is left
+    if (screen == SCR_TIME) timescreen_tick(now);
     if (screen == SCR_SCAN && dirty_list) {
         draw_list(false, now);
         dirty_list = false;

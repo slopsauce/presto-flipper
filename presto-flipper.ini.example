@@ -1,0 +1,15 @@
+# Copy to the root of the Presto's microSD card as /presto-flipper.ini
+# (lend the card over USB from the gallery, or use a card reader).
+# Only needed for the NTP time sync of the "Heure" screen.
+
+wifi_ssid = MyNetwork
+wifi_password = my password     ; read up to the end of the line, may contain # or ;
+# wifi_country = FR             ; ISO 3166 code, read at boot only (allowed channels)
+# ntp_server = pool.ntp.org     ; default
+tz = CET-1CEST,M3.5.0,M10.5.0/3 ; POSIX TZ string, default UTC0
+
+# Other time zones:
+#   London     GMT0BST,M3.5.0/1,M10.5.0
+#   New York   EST5EDT,M3.2.0,M11.1.0
+#   Sydney     AEST-10AEDT,M10.1.0,M4.1.0/3
+#   India      IST-5:30

@@ -12,7 +12,7 @@ enum { RPC_IN_PRESS, RPC_IN_RELEASE, RPC_IN_SHORT, RPC_IN_LONG, RPC_IN_REPEAT };
 enum { RPC_OR_HORIZONTAL, RPC_OR_HORIZONTAL_FLIP, RPC_OR_VERTICAL, RPC_OR_VERTICAL_FLIP };
 
 #define RPC_FRAME_BYTES 1024 // 128x64 1 bpp, u8g2 page layout
-#define RPC_MAX_ENCODED 32
+#define RPC_MAX_ENCODED 64
 
 // Encoders: write a complete delimited message into out (>= RPC_MAX_ENCODED)
 // and return its length.
@@ -22,18 +22,20 @@ size_t rpc_encode_input(uint8_t *out, uint32_t command_id, int key, int type);
 size_t rpc_encode_audiovisual_alert(uint8_t *out, uint32_t command_id);
 size_t rpc_encode_ping(uint8_t *out, uint32_t command_id);
 size_t rpc_encode_get_datetime(uint8_t *out, uint32_t command_id);
+typedef struct rpc_datetime rpc_datetime_t;
+size_t rpc_encode_set_datetime(uint8_t *out, uint32_t command_id, const rpc_datetime_t *dt);
 // PB_Property.GetRequest, e.g. key "power.charge" -> charge.level, charge.state
 size_t rpc_encode_property_get(uint8_t *out, uint32_t command_id, const char *key);
 
 // PB_System.DateTime (local time of the Flipper RTC)
-typedef struct {
-    uint32_t year, month, day, hour, minute, second, weekday;
-} rpc_datetime_t;
+struct rpc_datetime {
+    uint32_t year, month, day, hour, minute, second, weekday; // weekday 1 = Monday
+};
 
 typedef struct {
     void (*on_frame)(const uint8_t *data, size_t len, int orientation);
     void (*on_response)(uint32_t command_id, uint32_t status, uint32_t content_field);
-    void (*on_datetime)(const rpc_datetime_t *dt);
+    void (*on_datetime)(const rpc_datetime_t *dt, uint32_t command_id);
     // PB_Property.GetResponse (one per key; strings are NUL-terminated copies)
     void (*on_property)(const char *key, const char *value);
 } rpc_callbacks_t;

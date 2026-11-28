@@ -1,4 +1,4 @@
-# Host test: protoc -I flipperzero-protobuf --python_out=. *.proto; gcc -I../src rpc_harness.c ../src/rpc.c -o harness; python3 rpc_test.py
+# Host test: python3 -m grpc_tools.protoc -I flipperzero-protobuf --python_out=. flipperzero-protobuf/*.proto; gcc -I../src rpc_harness.c ../src/rpc.c -o harness; python3 rpc_test.py
 import subprocess, random
 import flipper_pb2, gui_pb2
 from google.protobuf.internal.decoder import _DecodeVarint32

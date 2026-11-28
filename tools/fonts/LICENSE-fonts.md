@@ -39,7 +39,7 @@ https://creativecommons.org/licenses/by-sa/3.0/ (copied from u8g2,
 `tools/font/ttf`).
 
 The font has no accented letters: `genfont_flipper.py` composes
-à â ä ç é è ê ë î ï ô ö ù û ü À Â Ç É È Ê Î Ô Ù Û and ° from the base letters
+à â ä ç é è ê ë î ï ô ö ù û ü À Â Ç É È Ê Î Ô Ù Û, ° and ± from the base letters
 and small marks. These composed glyphs, and the converted font in
 `src/font_flipper.c`, are an adaptation of HaxrCorp 4089, released under the
 same CC BY-SA 3.0 licence.
