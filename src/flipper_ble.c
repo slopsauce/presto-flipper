@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ble_scan.h"
 #include "util.h"
 #include "pico/time.h"
 #include "settings.h"
@@ -71,6 +72,7 @@ static btstack_packet_callback_registration_t hci_cb_reg, sm_cb_reg;
 
 static void gatt_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size);
 static void tx_pump(void);
+static void reset_link(void);
 
 static uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
@@ -116,9 +118,16 @@ void fble_forget_all(void) {
 // ------------------------------------------------------------------- scanning
 
 static void start_scan(void) {
-    gap_set_scan_parameters(1, 0x0060, 0x0030); // active, 60 ms / 30 ms
-    gap_start_scan();
+    ble_scan_want(BLE_USER_FLIPPER, true);
     set_state(FBLE_SCANNING, NULL);
+}
+
+// Stops creating the connection (timeout, cancel) and scans again.
+static void connect_abort(void) {
+    gap_connect_cancel();
+    ble_connect_end(BLE_USER_FLIPPER);
+    reset_link();
+    start_scan();
 }
 
 static void handle_adv(uint8_t *packet) {
@@ -184,7 +193,8 @@ const fble_device_t *fble_devices(int *count) {
 void fble_connect(int index) {
     if (index < 0 || index >= device_count) return;
     if (state != FBLE_SCANNING) return;
-    gap_stop_scan();
+    if (!ble_connect_begin(BLE_USER_FLIPPER)) return; // the gamepad is connecting: retried on the next advertisement
+    ble_scan_want(BLE_USER_FLIPPER, false);
     connecting_index = index;
     snprintf(connected_name, sizeof connected_name, "%s", devices[index].name);
     // 7.5..15 ms interval: within what the Flipper accepts (7.5..45 ms) and
@@ -192,6 +202,7 @@ void fble_connect(int index) {
     gap_set_connection_parameters(0x0060, 0x0030, 6, 12, 0, 400, 0, 0);
     uint8_t st = gap_connect(devices[index].addr, devices[index].addr_type);
     if (st != ERROR_CODE_SUCCESS) {
+        ble_connect_end(BLE_USER_FLIPPER);
         start_scan();
         return;
     }
@@ -220,9 +231,7 @@ void fble_disconnect(bool reconnect) {
     if (con != HCI_CON_HANDLE_INVALID) {
         gap_disconnect(con); // -> HCI_EVENT_DISCONNECTION_COMPLETE -> scan
     } else if (state == FBLE_CONNECTING) {
-        gap_connect_cancel();
-        reset_link();
-        start_scan();
+        connect_abort();
     }
 }
 
@@ -425,6 +434,8 @@ static void hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, 
         break;
     case HCI_EVENT_META_GAP:
         if (hci_event_gap_meta_get_subevent_code(packet) != GAP_SUBEVENT_LE_CONNECTION_COMPLETE) break;
+        if (state != FBLE_CONNECTING) break; // the gamepad's (ble_scan.c: one at a time)
+        ble_connect_end(BLE_USER_FLIPPER);
         if (gap_subevent_le_connection_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
             no_auto_until_ms = now_ms() + 5000;
             reset_link();
@@ -437,29 +448,32 @@ static void hci_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, 
         sm_request_pairing(con);
         break;
     case HCI_EVENT_DISCONNECTION_COMPLETE:
-        if (hci_event_disconnection_complete_get_connection_handle(packet) != con) break;
+        if (con == HCI_CON_HANDLE_INVALID || hci_event_disconnection_complete_get_connection_handle(packet) != con) break;
         if (state != FBLE_READY) no_auto_until_ms = now_ms() + 5000;
         reset_link();
         start_scan();
         break;
     case GATT_EVENT_MTU:
-        mtu = gatt_event_mtu_get_MTU(packet);
+        if (gatt_event_mtu_get_handle(packet) == con) mtu = gatt_event_mtu_get_MTU(packet);
         break;
     default:
         break;
     }
 }
 
+// SM events of every connection come here: only the Flipper's are handled
+// (gamepad_ble.c takes the pad's).
 static void sm_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
-    if (packet_type != HCI_EVENT_PACKET) return;
+    if (packet_type != HCI_EVENT_PACKET || con == HCI_CON_HANDLE_INVALID) return;
     switch (hci_event_packet_get_type(packet)) {
     case SM_EVENT_JUST_WORKS_REQUEST: // the Flipper asks for MITM: should not happen
-        sm_bonding_decline(sm_event_just_works_request_get_handle(packet));
+        if (sm_event_just_works_request_get_handle(packet) == con) sm_bonding_decline(con);
         break;
     case SM_EVENT_PASSKEY_INPUT_NUMBER:
-        set_state(FBLE_PASSKEY, NULL);
+        if (sm_event_passkey_input_number_get_handle(packet) == con) set_state(FBLE_PASSKEY, NULL);
         break;
     case SM_EVENT_PAIRING_COMPLETE:
+        if (sm_event_pairing_complete_get_handle(packet) != con) break;
         if (sm_event_pairing_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
             start_discovery();
         } else {
@@ -471,6 +485,7 @@ static void sm_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, u
         }
         break;
     case SM_EVENT_REENCRYPTION_COMPLETE: {
+        if (sm_event_reencryption_complete_get_handle(packet) != con) break;
         uint8_t st = sm_event_reencryption_complete_get_status(packet);
         if (st == ERROR_CODE_SUCCESS) {
             start_discovery();
@@ -549,9 +564,7 @@ void fble_tick(uint32_t now) {
     uint32_t age = ms_since(now, state_since_ms);
     if (state == FBLE_CONNECTING && age > CONNECT_TIMEOUT_MS) {
         no_auto_until_ms = now + 5000;
-        gap_connect_cancel();
-        reset_link();
-        start_scan();
+        connect_abort();
     } else if ((state == FBLE_DISCOVERING || state == FBLE_WAIT_RPC) && age > DISCOVERY_TIMEOUT_MS &&
                con != HCI_CON_HANDLE_INVALID) {
         gap_disconnect(con);

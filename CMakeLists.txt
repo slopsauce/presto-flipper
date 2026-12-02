@@ -42,6 +42,8 @@ add_executable(presto_flipper
   src/buzzer.c
   src/rpc.c
   src/flipper_ble.c
+  src/ble_scan.c
+  src/gamepad_ble.c
   src/settings.c
   src/ui.c
   src/ui_common.c

@@ -9,6 +9,7 @@
 #include "config.h"
 #include "display.h"
 #include "flipper_ble.h"
+#include "gamepad_ble.h"
 #include "gfx.h"
 #include "leds.h"
 #include "hardware/sync.h"
@@ -48,6 +49,7 @@ int main(void) {
     settings_load();
     ui_init();
     fble_init(ui_ble_callbacks());
+    gamepad_ble_init(); // same BTstack, after fble_init
     printf("presto-flipper started\n");
 
     // BTstack and the UI timer run from the async context (low priority IRQ).

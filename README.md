@@ -52,6 +52,29 @@ GPIO1 is D0 of the display.
 8. **Time** (Heure): button on the scan screen, or a long press (0.8 s) on the
    clock of the remote screen's status bar. NTP sync and the Flipper's clock,
    see below.
+9. **Gamepad** (BLE HID, e.g. a ShanWan Q36 in mode D), see below.
+
+## Gamepad (BLE)
+
+*New, not yet tested on the board.*
+
+- **Keys** on the remote screen: D-pad (or left stick) = Flipper arrows,
+  A = OK, B = Back, with the same Long/Repeat timings as the touch keys.
+  Start = PNG screenshot (or stops a GIF recording), Select = GIF on/off.
+  Labels are Nintendo's: A is the right face button, B the bottom one.
+- **Pairing**: only while the scan screen is shown (tap Déco. on the remote
+  screen to get there without reconnecting). Turn the pad on in pairing mode:
+  it is paired in Just Works and bonded, the scan screen shows
+  `Manette : <name>`. Later, a bonded pad is reconnected from any screen when
+  it is turned on (slow background scan, ~10 % of the radio time).
+- Any other pad that asks for a new pairing outside the scan screen is
+  refused. "Oublier l'appairage" forgets the Flipper and the pad.
+- The status bar shows `Manette` while it is connected. The Q36 has a media
+  mode (Home toggles it) where it sends no buttons: the Presto says so.
+- Both links share the radio and BTstack: one scanner and one connection
+  being created at a time (`src/ble_scan.c`); the Flipper's security settings
+  (keyboard only, MITM) still give Just Works with a pad that has no display
+  nor keys.
 
 ## Status bar and LEDs
 
@@ -331,6 +354,8 @@ calls in a new RPC message.
 |---|---|
 | `src/display.c` | ST7701 scanout (PIO1 + 4 DMA), palette, backlight |
 | `src/flipper_ble.c` | scan, connection, SM (passkey), GATT discovery, TX credit |
+| `src/gamepad_ble.c` | BLE HID gamepad (hids_host, report map parser), from presto-gnw |
+| `src/ble_scan.c` | scanner and connection slot shared by the Flipper and the gamepad |
 | `src/rpc.c` | minimal protobuf codec, no allocation, stream reassembly |
 | `src/ui.c` | screens, buttons, frame rendering, key timings |
 | `src/screenshot.c`, `src/png1.c` | 1-bit PNG without allocation, dated folders |

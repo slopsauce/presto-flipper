@@ -15,6 +15,7 @@
 #include "display.h"
 #include "flipper_ble.h"
 #include "flipper_frame.h"
+#include "gamepad_ble.h"
 #include "gfx.h"
 #include "rpc.h"
 #include "gifrec.h"
@@ -90,9 +91,29 @@ static char digits[7];
 static int ndigits;
 
 static int16_t pressed = B_NONE;
-static uint32_t press_t0, next_repeat;
+static uint32_t press_t0;
 static int press_x;
-static bool long_sent;
+
+// A Flipper key held down, by a finger or on the gamepad: Press, then Long
+// after 300 ms and Repeat every 150 ms (the Flipper's own timing), Short if
+// released before Long, Release.
+typedef struct {
+    int key;
+    bool down, long_sent;
+    uint32_t t0, next;
+} held_key_t;
+static held_key_t touch_key;
+// Gamepad: d-pad, A = OK, B = Back (Nintendo labels of the Q36).
+static const struct {
+    uint32_t bit;
+    int key;
+} pad_map[] = {
+    {PAD_BTN_UP, RPC_KEY_UP},       {PAD_BTN_DOWN, RPC_KEY_DOWN}, {PAD_BTN_LEFT, RPC_KEY_LEFT},
+    {PAD_BTN_RIGHT, RPC_KEY_RIGHT}, {PAD_BTN_A, RPC_KEY_OK},      {PAD_BTN_B, RPC_KEY_BACK},
+};
+#define N_PAD_KEYS (int)(sizeof pad_map / sizeof pad_map[0])
+static held_key_t pad_keys[N_PAD_KEYS];
+static uint32_t pad_prev, pad_seen_changes;
 static bool touch_was_down;
 
 static uint8_t frame[RPC_FRAME_BYTES];
@@ -213,6 +234,7 @@ static void draw_status_bar(void) {
         clock_shown = n > 0;
         if (battery_level >= 0)
             n += snprintf(s + n, sizeof s - n, "Bat %d%%%s  ", battery_level, battery_charging ? "+" : "");
+        if (gamepad_ble_state() == PAD_READY) n += snprintf(s + n, sizeof s - n, "Manette  ");
         snprintf(s + n, sizeof s - n, "Lum %d/10", settings.brightness);
     }
     // Opaque: a long message may run over the Flipper name on the left.
@@ -307,12 +329,29 @@ static void draw_list(bool force, uint32_t now) {
     }
 }
 
+// The gamepad, one line on the scan screen (where a new one gets paired).
+static const char *pad_line(void) {
+    static char s[64];
+    switch (gamepad_ble_state()) {
+    case PAD_READY:
+        snprintf(s, sizeof s, "Manette : %s%s", gamepad_ble_name(),
+                 gamepad_ble_media_mode() ? " (mode média : Home)" : "");
+        return s;
+    case PAD_CONNECTING:
+    case PAD_PAIRING:
+    case PAD_DISCOVERING: return "Manette : connexion...";
+    default:
+        return gamepad_ble_bonded() ? "Manette appairée : allumez-la" : "Allumez une manette BLE pour l'appairer";
+    }
+}
+
 static void draw_scan(void) {
     gfx_fill(0, 0, DISP_W, DISP_H, C_BG);
     gfx_text_centered(0, 18, DISP_W, "Presto <> Flipper", 2, C_ACCENT, -1);
     gfx_text_centered(0, 60, DISP_W, "Touchez un Flipper pour vous connecter", 1, C_DIM, -1);
     draw_list(true, now_ms());
     if (last_error[0]) gfx_text_centered(0, 364, DISP_W, last_error, 1, C_RED, -1);
+    else gfx_text_centered(0, 364, DISP_W, pad_line(), 1, C_DIM, -1);
     if (fble_has_bond()) draw_button(&forget_button, pressed == B_FORGET);
     draw_button(&scan_time_button, pressed == B_TIME);
     draw_button(&scan_gallery_button, pressed == B_GALLERY);
@@ -438,6 +477,30 @@ static void send_key(int key, int type) {
     RPC_SEND(rpc_encode_input, key, type);
 }
 
+static void held_press(held_key_t *h, int key, uint32_t now) {
+    *h = (held_key_t){key, true, false, now, 0};
+    send_key(key, RPC_IN_PRESS);
+}
+
+static void held_release(held_key_t *h) {
+    if (!h->down) return;
+    h->down = false;
+    if (!h->long_sent) send_key(h->key, RPC_IN_SHORT);
+    send_key(h->key, RPC_IN_RELEASE);
+}
+
+static void held_tick(held_key_t *h, uint32_t now) {
+    if (!h->down) return;
+    if (!h->long_sent && ms_since(now, h->t0) >= LONG_PRESS_MS) {
+        send_key(h->key, RPC_IN_LONG);
+        h->long_sent = true;
+        h->next = now + 150;
+    } else if (h->long_sent && ms_reached(now, h->next)) {
+        send_key(h->key, RPC_IN_REPEAT);
+        h->next += 150;
+    }
+}
+
 static void apply_brightness(void) { display_set_backlight(brightness_level()); }
 
 static void show_status(const char *msg, bool error) {
@@ -515,17 +578,12 @@ static void on_press(int16_t id, uint32_t now) {
         press_t0 = now;
         shot_long = status_long = false;
     }
-    if (is_flipper_key(id)) {
-        send_key(id, RPC_IN_PRESS);
-        press_t0 = now;
-        long_sent = false;
-    }
+    if (is_flipper_key(id)) held_press(&touch_key, id, now);
 }
 
 static void on_release(int16_t id) {
     if (is_flipper_key(id)) {
-        if (!long_sent) send_key(id, RPC_IN_SHORT);
-        send_key(id, RPC_IN_RELEASE);
+        held_release(&touch_key);
         return;
     }
     switch (id) {
@@ -549,7 +607,8 @@ static void on_release(int16_t id) {
     case B_CANCEL:
         fble_disconnect(false);
         break;
-    case B_FORGET:
+    case B_FORGET: // the Flipper and the gamepad
+        gamepad_ble_forget();
         fble_forget_all();
         dirty_full = true;
         break;
@@ -654,16 +713,54 @@ static void handle_touch(uint32_t now) {
         }
     }
 
-    // Flipper timing: Long after 300 ms, then Repeat every 150 ms.
-    if (is_flipper_key(pressed) && screen == SCR_REMOTE) {
-        if (!long_sent && ms_since(now, press_t0) >= LONG_PRESS_MS) {
-            send_key(pressed, RPC_IN_LONG);
-            long_sent = true;
-            next_repeat = now + 150;
-        } else if (long_sent && ms_reached(now, next_repeat)) {
-            send_key(pressed, RPC_IN_REPEAT);
-            next_repeat += 150;
+    if (screen == SCR_REMOTE) held_tick(&touch_key, now);
+}
+
+// Gamepad: Flipper keys on the remote screen, Start = PNG (or stops the
+// GIF), Select = GIF on/off. Pairing a new pad is allowed on the scan screen.
+static void handle_pad(uint32_t now) {
+    gamepad_ble_set_pairing(screen == SCR_SCAN);
+    uint32_t ch = gamepad_ble_changes();
+    if (ch != pad_seen_changes) {
+        static int prev_state = PAD_OFF;
+        int st = gamepad_ble_state();
+        pad_seen_changes = ch;
+        if (screen == SCR_SCAN) dirty_full = true; // the pad line
+        dirty_status = true;
+        if (st == PAD_READY && prev_state != PAD_READY) {
+            show_status(gamepad_ble_media_mode() ? "manette en mode média : appuyez sur Home" : "manette connectée", false);
+            buzzer_play(SND_CONNECTED);
+        } else if (st != PAD_READY && prev_state == PAD_READY) {
+            show_status("manette déconnectée", false);
+        } else if (st == PAD_READY && gamepad_ble_media_mode()) {
+            show_status("manette en mode média : appuyez sur Home", true);
         }
+        prev_state = st;
+    }
+
+    uint32_t b = gamepad_ble_buttons();
+    bool live = screen == SCR_REMOTE && fble_state() == FBLE_READY;
+    for (int i = 0; i < N_PAD_KEYS; i++) {
+        held_key_t *h = &pad_keys[i];
+        bool down = live && (b & pad_map[i].bit);
+        if (down && !h->down) held_press(h, pad_map[i].key, now);
+        else if (!down && h->down) {
+            if (fble_state() == FBLE_READY) held_release(h);
+            else h->down = false; // link gone: nothing to release
+        }
+        held_tick(h, now);
+    }
+    uint32_t pressed_now = b & ~pad_prev;
+    pad_prev = b;
+    if (!live) return;
+    if (pressed_now & PAD_BTN_START) {
+        if (gifrec_active()) rec_stop();
+        else if (ms_reached(now, shot_cooldown_until)) take_screenshot();
+        shot_cooldown_until = now + SHOT_COOLDOWN_MS;
+    }
+    if (pressed_now & PAD_BTN_SELECT) {
+        if (gifrec_active()) rec_stop();
+        else rec_start();
     }
 }
 
@@ -671,6 +768,7 @@ static void handle_touch(uint32_t now) {
 
 static void set_screen(screen_t s) {
     pressed = B_NONE; // a key held when the link drops needs no release
+    touch_key.down = false;
 
     screen = s;
     dirty_full = true;
@@ -861,6 +959,7 @@ static const rpc_callbacks_t rpc_cbs = {
 static void tick(btstack_timer_source_t *ts) {
     uint32_t now = now_ms();
     handle_touch(now);
+    handle_pad(now);
 
     if (ms_since(now, last_slow_tick) >= 100) {
         last_slow_tick = now;
