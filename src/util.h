@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+#include <strings.h> // strcasecmp
 
 // Elapsed time between two millisecond timestamps, clamped at 0. Timestamps
 // are taken at different points of a tick (the tick's `now`, then a fresh
@@ -20,18 +22,10 @@ static inline bool ms_reached(uint32_t now, uint32_t t) { return (int32_t)(now -
 // A deadline that is set (non-zero) and not reached yet.
 static inline bool ms_pending(uint32_t now, uint32_t t) { return t && !ms_reached(now, t); }
 
-// `s` ends with `suffix`, ASCII case-insensitive (`suffix` in lower case).
+// `s` ends with `suffix`, ASCII case-insensitive.
 static inline bool ends_with_ci(const char *s, const char *suffix) {
-    size_t n = 0, m = 0;
-    while (s[n]) n++;
-    while (suffix[m]) m++;
-    if (n < m) return false;
-    for (size_t i = 0; i < m; i++) {
-        char c = s[n - m + i];
-        if (c >= 'A' && c <= 'Z') c += 32;
-        if (c != suffix[i]) return false;
-    }
-    return true;
+    size_t n = strlen(s), m = strlen(suffix);
+    return n >= m && strcasecmp(s + n - m, suffix) == 0;
 }
 
 // Size in KiB, rounded up (file sizes shown to the user).
